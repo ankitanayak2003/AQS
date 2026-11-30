@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useRef } from 'react';
-import { aqsApi, TimetableDraftPayload } from '../services/api';
+import { aqsApi, TimetableDraftPayload, invalidateClientCache } from '../services/api';
 import { realtimeStream } from '../services/realtime';
 import { useAuth } from './AuthContext';
 import {
@@ -519,26 +519,41 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           explicitDepartmentId: explicitCoordinatorDeptId,
           departments: syncDeptList,
         });
+        const deptAllotmentSubjectIds = new Set(
+          liveAllotments
+            .filter((a: any) => a.department_id === resolvedDeptForSync.departmentId)
+            .map((a: any) => a.subject_id)
+            .filter(Boolean)
+        );
         const scopedDeptSubjects = resolvedDeptForSync.departmentId
           ? subRes.value.filter(
-              (s: any) => s.department_id === resolvedDeptForSync.departmentId
+              (s: any) =>
+                s.department_id === resolvedDeptForSync.departmentId ||
+                deptAllotmentSubjectIds.has(s.id) ||
+                (s.code && Array.from(deptAllotmentSubjectIds).some((id) => String(id).toLowerCase().includes(s.code.toLowerCase()))) ||
+                (s.department_id && ['dept_math', 'dept_humanities', 'dept_basic_science'].includes(s.department_id) && s.semester >= 3)
             )
-          : [];
-        const liveSubjects: DeptSubjectItem[] = scopedDeptSubjects.map((s: any) => ({
-          id: s.id,
-          courseCode: s.code || '',
-          courseTitle: s.course_name || s.title || '',
-          ltp: s.l_t_p || '3:0:0',
-          credits: s.credits || 3,
-          studentYear: (s.semester <= 4 ? 'Second Year' : (s.semester <= 6 ? 'Third Year' : 'Fourth Year')) as any,
-          semester: (s.semester % 2 !== 0 ? 'Odd Semester' : 'Even Semester') as any,
-          semNumber: `${s.semester}th Sem`,
-          type: s.course_type || (s.is_lab ? 'Laboratory' : 'Theory'),
-          hoursPerWeek: s.weekly_hours || 3,
-          venue: '',
-          assignedFaculty: '',
-          preferenceMatch: undefined,
-        }));
+          : subRes.value;
+        const liveSubjects: DeptSubjectItem[] = scopedDeptSubjects.map((s: any) => {
+          const semNum = s.semester || 3;
+          return {
+            id: s.id,
+            courseCode: s.code || '',
+            courseTitle: s.course_name || s.title || '',
+            ltp: s.l_t_p || '3:0:0',
+            credits: s.credits || 3,
+            studentYear: (semNum <= 4 ? 'Second Year' : (semNum <= 6 ? 'Third Year' : 'Fourth Year')) as any,
+            semester: (semNum % 2 !== 0 ? 'Odd Semester' : 'Even Semester') as any,
+            semNumber: `${semNum}th Sem`,
+            semesterNumber: semNum,
+            departmentId: s.department_id || null,
+            type: s.course_type || (s.is_lab ? 'Laboratory' : 'Theory'),
+            hoursPerWeek: s.weekly_hours || 3,
+            venue: '',
+            assignedFaculty: '',
+            preferenceMatch: undefined,
+          };
+        });
         setDeptSubjects(liveSubjects);
 
         const liveDeanSubjects: DeanSubject[] = subRes.value.map((s: any) => {
@@ -550,6 +565,14 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           const facultyNames = Array.from(
             new Set(matchedAllots.map((a: any) => a.faculty_name || a.faculty_id).filter(Boolean))
           );
+          const allotDept = matchedAllots[0]?.department_id;
+          const resolvedDept = isFY
+            ? null
+            : s.department_id
+            ? s.department_id.replace('dept_', '').toUpperCase()
+            : allotDept
+            ? allotDept.replace('dept_', '').toUpperCase()
+            : null;
           return {
             id: s.id,
             name: s.course_name || s.title || '',
@@ -557,7 +580,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             ltp: s.l_t_p || '3:0:0',
             type: s.course_type || (s.is_lab ? 'Laboratory (PCCL)' : 'Theory (PCC/BSC)'),
             credits: s.credits ?? 3,
-            numFaculty: Math.max(1, facultyNames.length),
+            numFaculty: facultyNames.length,
             facultyNames,
             academicYear: (matchedAllots[0]?.academic_year || '2026-2027').replace('-', '–'),
             studentYear: isFY
@@ -568,7 +591,10 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               ? 'Third Year'
               : 'Fourth Year',
             semester: semNum % 2 !== 0 ? 'Odd Semester' : 'Even Semester',
-            department: isFY ? null : (s.department_id ? s.department_id.replace('dept_', '').toUpperCase() : null),
+            semesterNumber: semNum,
+            department: resolvedDept,
+            departmentId: s.department_id || null,
+            allottedDepartmentIds: matchedAllots.map((a: any) => a.department_id).filter(Boolean),
             section: matchedAllots[0]?.section ? `Section ${matchedAllots[0].section}` : 'Section A',
           };
         });
@@ -577,8 +603,10 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         const phySubs: BasicScienceSubject[] = subRes.value
           .filter(
             (s: any) =>
+              s.semester === 1 ||
               s.department_id === 'dept_physics' ||
               s.course_name?.toLowerCase().includes('physics') ||
+              (s.department_id === 'dept_basic_science' && (s.semester === 1 || !s.semester)) ||
               (s.department_id === null && (s.semester === 1 || !s.semester))
           )
           .map((s: any) => {
@@ -596,8 +624,9 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               ltp: s.l_t_p || '3:0:0',
               type: s.is_lab ? 'Practical' : 'Theory',
               credits: s.credits || 4,
-              numFaculty: Math.max(1, facultyNames.length),
+              numFaculty: facultyNames.length,
               facultyNames,
+              semesterNumber: 1,
             };
           });
         setPhysicsSubjects(phySubs);
@@ -605,8 +634,10 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         const chemSubs: BasicScienceSubject[] = subRes.value
           .filter(
             (s: any) =>
+              s.semester === 2 ||
               s.department_id === 'dept_chemistry' ||
               s.course_name?.toLowerCase().includes('chemistry') ||
+              (s.department_id === 'dept_basic_science' && s.semester === 2) ||
               (s.department_id === null && s.semester === 2)
           )
           .map((s: any) => {
@@ -624,8 +655,9 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               ltp: s.l_t_p || '3:0:0',
               type: s.is_lab ? 'Practical' : 'Theory',
               credits: s.credits || 4,
-              numFaculty: Math.max(1, facultyNames.length),
+              numFaculty: facultyNames.length,
               facultyNames,
+              semesterNumber: 2,
             };
           });
         setChemistrySubjects(chemSubs);
@@ -912,8 +944,31 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     if (isAuthenticated) {
       realtimeStream.connect();
     }
-    const unsubscribe = realtimeStream.subscribe((_event) => {
+    const unsubscribe = realtimeStream.subscribe((event) => {
       if (active) {
+        if (event && event.type) {
+          const t = event.type.toUpperCase();
+          if (t.startsWith('FACULTY_')) {
+            invalidateClientCache('/faculty');
+            invalidateClientCache('/workload-records');
+          } else if (t.startsWith('ALLOTMENT_')) {
+            invalidateClientCache('/allotments');
+            invalidateClientCache('/workload-records');
+            invalidateClientCache('/timetables');
+          } else if (t.startsWith('TIMETABLE_')) {
+            invalidateClientCache('/timetables');
+            invalidateClientCache('/timetable-slots');
+          } else if (t.startsWith('FIXED_CLASSROOM_')) {
+            invalidateClientCache('/fixed-classrooms');
+          } else if (t.startsWith('ROOM_') || t.startsWith('FACILITIES_')) {
+            invalidateClientCache('/rooms');
+            invalidateClientCache('/labs');
+          } else {
+            invalidateClientCache();
+          }
+        } else {
+          invalidateClientCache();
+        }
         syncBackendData();
       }
     });
@@ -1209,6 +1264,21 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         isPractical: isLab,
         role: 'dean',
       });
+    } else if (updates.facultyNames && updates.facultyNames.length === 0) {
+      // Deallocation: Delete matching allotment for this subject and scope
+      const existingAlloc = subjectAllocations.find(
+        (a) => (a.subjectId === id || (merged.code && a.courseCode === merged.code))
+      );
+      if (existingAlloc?.id && !existingAlloc.id.startsWith('alloc-')) {
+        try {
+          await aqsApi.deleteAllotment(existingAlloc.id, 'dean');
+        } catch (err) {
+          console.warn('Could not persist Dean allotment deletion:', err);
+        }
+      }
+      if (isMountedRef.current) {
+        setSubjectAllocations((prev) => prev.filter((a) => a.id !== existingAlloc?.id && a.subjectId !== id));
+      }
     }
 
     if (isMountedRef.current) {
@@ -1409,6 +1479,25 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       course_type: sub.type || 'Theory',
       weekly_hours: parsedCredits,
       is_lab: sub.type?.toLowerCase().includes('lab') || false,
+    }).then(async () => {
+      if (sub.facultyNames && sub.facultyNames.length > 0) {
+        try {
+          await upsertAllocationRecord({
+            subjectId: newId,
+            subjectCode: sub.code,
+            subjectName: sub.name,
+            facultyNameOrId: sub.facultyNames[0],
+            semesterNum: semNumber,
+            departmentId: null,
+            section: 'A',
+            weeklyHours: parsedCredits,
+            isPractical: sub.type?.toLowerCase().includes('lab') || false,
+            role: 'basic_science_coordinator',
+          });
+        } catch (allotErr) {
+          console.warn('Basic Science allocation save warning:', allotErr);
+        }
+      }
     }).catch((err) => {
       console.warn('Basic Science subject creation offline / sync warning:', err);
     });
@@ -1438,6 +1527,33 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       aqsApi.updateSubject(id, payload).catch((err) => {
         console.warn('Basic Science subject update offline / sync warning:', err);
       });
+    }
+
+    if (updates.facultyNames && updates.facultyNames.length > 0) {
+      const existing = [...physicsSubjects, ...chemistrySubjects].find((s) => s.id === id);
+      const semNum = existing?.cycle === 'Physics' ? 1 : 2;
+      upsertAllocationRecord({
+        subjectId: id,
+        subjectCode: updates.code || existing?.code,
+        subjectName: updates.name || existing?.name || '',
+        facultyNameOrId: updates.facultyNames[0],
+        semesterNum: semNum,
+        departmentId: null,
+        section: 'A',
+        weeklyHours: typeof updates.credits === 'number' ? updates.credits : (existing?.credits as number || 3),
+        isPractical: updates.type === 'Practical' || existing?.type === 'Practical',
+        role: 'basic_science_coordinator',
+      }).catch((allotErr) => {
+        console.warn('Basic Science allotment update warning:', allotErr);
+      });
+    } else if (updates.facultyNames && updates.facultyNames.length === 0) {
+      const existingAlloc = subjectAllocations.find((a) => a.subjectId === id);
+      if (existingAlloc?.id && !existingAlloc.id.startsWith('alloc-')) {
+        aqsApi.deleteAllotment(existingAlloc.id, 'basic_science_coordinator').catch((err) => {
+          console.warn('Could not persist Basic Science allotment deletion:', err);
+        });
+      }
+      setSubjectAllocations((prev) => prev.filter((a) => a.id !== existingAlloc?.id && a.subjectId !== id));
     }
   };
 
@@ -2034,7 +2150,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     id: string,
     assignedFaculty: string,
     matchType?: DeptSubjectItem['preferenceMatch'],
-    scope?: { academicYear?: string; semester?: string; studentYear?: string; section?: string }
+    scope?: { academicYear?: string; semester?: string; studentYear?: string; section?: string; semesterNumber?: number }
   ): Promise<void> => {
     assertBackendConnectedForMutation();
     if (!activeDepartmentId) {
@@ -2045,10 +2161,20 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       throw new Error(`Subject "${id}" not found.`);
     }
 
-    const semNumber = parseInt(sub.semNumber?.replace(/\D/g, '') || '', 10) || resolveSemesterNumber(scope?.studentYear || sub.studentYear, scope?.semester || sub.semester, 3);
+    const semNumber = scope?.semesterNumber || parseInt(sub.semNumber?.replace(/\D/g, '') || '', 10) || resolveSemesterNumber(scope?.studentYear || sub.studentYear, scope?.semester || sub.semester, 3);
     const isLab = sub.type?.toLowerCase().includes('lab') || false;
+    const cleanAy = (scope?.academicYear || '2026-2027').replace('–', '-').trim();
+    const cleanSec = (scope?.section || 'Section A').replace(/Section\s*/i, '').trim().toUpperCase();
 
-    if (assignedFaculty && assignedFaculty.trim()) {
+    const existingAlloc = subjectAllocations.find(
+      (a) =>
+        (a.subjectId === sub.id || (sub.courseCode && a.courseCode === sub.courseCode)) &&
+        (!scope?.academicYear || a.academicYear?.replace('–', '-') === cleanAy) &&
+        (!scope?.section || a.section.replace(/Section\s*/i, '').trim().toUpperCase() === cleanSec) &&
+        (a.semesterNum === semNumber || a.semester === (scope?.semester || sub.semester))
+    );
+
+    if (assignedFaculty && assignedFaculty.trim() && assignedFaculty !== 'Unassigned') {
       await upsertAllocationRecord({
         subjectId: sub.id,
         subjectCode: sub.courseCode,
@@ -2063,11 +2189,25 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         isPractical: isLab,
         role: 'coordinator',
       });
+    } else {
+      // Deallocate: Remove allotment from Firestore and local subjectAllocations, returning to tray
+      if (existingAlloc?.id && !existingAlloc.id.startsWith('alloc-')) {
+        try {
+          await aqsApi.deleteAllotment(existingAlloc.id, 'coordinator');
+        } catch (err) {
+          console.warn('Could not persist allotment deletion to backend:', err);
+        }
+      }
+      if (isMountedRef.current) {
+        setSubjectAllocations((prev) =>
+          prev.filter((a) => a.id !== existingAlloc?.id && !(a.subjectId === sub.id && a.section.replace(/Section\s*/i, '').trim().toUpperCase() === cleanSec))
+        );
+      }
     }
 
-    if (isMountedRef.current && matchType) {
+    if (isMountedRef.current) {
       setDeptSubjects((prev) =>
-        prev.map((s) => (s.id === id ? { ...s, preferenceMatch: matchType } : s))
+        prev.map((s) => (s.id === id ? { ...s, assignedFaculty: assignedFaculty === 'Unassigned' ? '' : assignedFaculty, preferenceMatch: matchType } : s))
       );
     }
   };

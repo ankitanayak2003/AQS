@@ -10,6 +10,8 @@ import {
   X,
   Lock,
   Loader2,
+  Sparkles,
+  Sliders,
 } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
 import { useDragAutoScroll } from '../../hooks/useDragAutoScroll';
@@ -18,6 +20,8 @@ import {
   DeptSectionTimetable,
 } from '../../data/workflowDemoData';
 import { GeneratorCourseTable, GeneratorCourseItem } from '../common/GeneratorCourseTable';
+import { TimetableRoomSelector } from '../common/TimetableRoomSelector';
+import { NaturalLanguageConstraintManager } from '../common/NaturalLanguageConstraintManager';
 import { aqsApi } from '../../services/api';
 import { resolveSectionAllocation, shouldApplyRemotePlacements } from '../../utils/syncIntegrity';
 
@@ -81,6 +85,37 @@ export const DeptTimetableEditor: React.FC = () => {
   const [clashes, setClashes] = useState<ClashRecord[]>([]);
   const [hasRunClashCheck, setHasRunClashCheck] = useState(false);
 
+  // Soft Constraints Modal State
+  const [isConstraintManagerOpen, setIsConstraintManagerOpen] = useState(false);
+
+  // Draft Workload & Placements Summary
+  const scheduleStats = useMemo(() => {
+    let totalPeriods = 0;
+    let labPeriods = 0;
+    let theoryPeriods = 0;
+    const facultySet = new Set<string>();
+
+    placements.forEach((p) => {
+      totalPeriods += p.duration || 1;
+      const isLab = (p.duration || 1) >= 2 || (p.room && p.room.toLowerCase().includes('lab')) || (p.subjectCode && p.subjectCode.toLowerCase().includes('lab'));
+      if (isLab) {
+        labPeriods += p.duration || 1;
+      } else {
+        theoryPeriods += p.duration || 1;
+      }
+      if (p.facultyName && p.facultyName !== 'Unassigned' && p.facultyName !== 'Staff') {
+        p.facultyName.split(',').forEach((f) => facultySet.add(f.trim()));
+      }
+    });
+
+    return {
+      totalPeriods,
+      theoryPeriods,
+      labPeriods,
+      facultyCount: facultySet.size,
+    };
+  }, [placements]);
+
   // Drag-and-drop / Drop Modal
   const [pendingDrop, setPendingDrop] = useState<{
     day: (typeof DAYS)[number];
@@ -94,6 +129,7 @@ export const DeptTimetableEditor: React.FC = () => {
 
   const [modalDuration, setModalDuration] = useState<number>(1);
   const [modalRoom, setModalRoom] = useState<string>('');
+  const [modalRoomClash, setModalRoomClash] = useState<string | null>(null);
   const [dragOverCell, setDragOverCell] = useState<string | null>(null);
 
   const activeScopeRef = useRef<string>(timetableKey);
@@ -143,8 +179,19 @@ export const DeptTimetableEditor: React.FC = () => {
   // Page 3 subjects for tray (with section-specific saved faculty allocations overlaid)
   const availableTraySubjects = useMemo(() => {
     if (!activeDepartmentId) return [];
+    const targetSem = selectedStudentYear === 'Second Year'
+      ? (selectedSemester.toLowerCase().includes('even') ? 4 : 3)
+      : selectedStudentYear === 'Third Year'
+      ? (selectedSemester.toLowerCase().includes('even') ? 6 : 5)
+      : (selectedSemester.toLowerCase().includes('even') ? 8 : 7);
+
     return deptSubjects
-      .filter((s) => s.studentYear === selectedStudentYear && s.semester === selectedSemester)
+      .filter((s) => {
+        if (s.semesterNumber !== undefined) {
+          return s.semesterNumber === targetSem;
+        }
+        return s.studentYear === selectedStudentYear && s.semester === selectedSemester;
+      })
       .map((s) => ({
         ...s,
         assignedFaculty: resolveSectionAllocation(
@@ -294,6 +341,13 @@ export const DeptTimetableEditor: React.FC = () => {
 
   const handleConfirmDrop = () => {
     if (!pendingDrop) return;
+    if (modalRoomClash) {
+      setToastMsg({
+        type: 'error',
+        text: `Cannot confirm placement: ${modalRoomClash}`,
+      });
+      return;
+    }
     const { day, startPeriod, subjectId, subjectCode, subjectTitle, facultyName } = pendingDrop;
 
     // Remove any overlapping non-locked placements
@@ -474,9 +528,19 @@ export const DeptTimetableEditor: React.FC = () => {
     }
     const initiatedKey = timetableKey;
     try {
-      const semNum = selectedSemester === 'Odd Semester' ? 3 : 4;
+      const isEven = selectedSemester.toLowerCase().includes('even');
+      let semNum = 3;
+      if (selectedStudentYear === 'Second Year') {
+        semNum = isEven ? 4 : 3;
+      } else if (selectedStudentYear === 'Third Year') {
+        semNum = isEven ? 6 : 5;
+      } else if (selectedStudentYear === 'Final Year' || selectedStudentYear === 'Fourth Year') {
+        semNum = isEven ? 8 : 7;
+      }
+
+      const cleanAy = selectedAcademicYear.replace('–', '-').trim();
       const res = await aqsApi.generateTimetable({
-        academic_year: selectedAcademicYear,
+        academic_year: cleanAy,
         semester: semNum,
         department_id: activeDepartmentId,
         section: selectedSection,
@@ -749,6 +813,16 @@ export const DeptTimetableEditor: React.FC = () => {
 
             <button
               type="button"
+              onClick={() => setIsConstraintManagerOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-canvas-paper hover:bg-canvas text-primary border border-primary/30 transition-colors shadow-crisp-sm"
+              title="Configure Natural-Language and Objective Soft Constraints"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-primary" />
+              <span>Soft Constraints</span>
+            </button>
+
+            <button
+              type="button"
               onClick={runClashDetection}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-canvas-paper hover:bg-canvas text-primary border border-primary transition-colors shadow-crisp-sm"
             >
@@ -871,6 +945,43 @@ export const DeptTimetableEditor: React.FC = () => {
               ))}
             </select>
           </div>
+        </div>
+      </div>
+
+      {/* Draft Workload & Schedule Metrics Bar */}
+      <div className="px-4 py-2.5 bg-canvas-paper rounded-card border border-border-beige shadow-crisp-sm flex flex-wrap items-center justify-between gap-3 text-xs">
+        <div className="flex items-center gap-4 flex-wrap">
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-ink-light">Total Slots:</span>
+            <span className="font-bold text-ink">{scheduleStats.totalPeriods} hrs</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-ink-light">Theory:</span>
+            <span className="font-bold text-ink">{scheduleStats.theoryPeriods} hrs</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-ink-light">Practical / Lab:</span>
+            <span className="font-bold text-ink">{scheduleStats.labPeriods} hrs</span>
+          </div>
+          <div className="flex items-center gap-1.5">
+            <span className="text-[10px] font-mono uppercase tracking-wider text-ink-light">Active Faculty:</span>
+            <span className="font-bold text-ink">{scheduleStats.facultyCount}</span>
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] text-ink-muted">Scheduling Engine:</span>
+          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-100 text-emerald-800 border border-emerald-300">
+            CP-SAT Lab-First
+          </span>
+          <button
+            type="button"
+            onClick={() => setIsConstraintManagerOpen(true)}
+            className="text-[11px] font-semibold text-primary hover:underline flex items-center gap-1 ml-2"
+          >
+            <Sliders className="w-3 h-3" />
+            Configure Preferences
+          </button>
         </div>
       </div>
 
@@ -1162,16 +1273,20 @@ export const DeptTimetableEditor: React.FC = () => {
                 </select>
               </div>
 
-              <div>
-                <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-muted mb-0.5 font-semibold">
-                  Classroom / Venue
-                </label>
-                <input
-                  type="text"
+              <div className="sm:col-span-2">
+                <TimetableRoomSelector
                   value={modalRoom}
-                  onChange={(e) => setModalRoom(e.target.value)}
-                  placeholder="Optional: leave blank if unassigned"
-                  className="w-full px-2 py-1 text-xs bg-canvas rounded border border-border-beige font-mono"
+                  onChange={setModalRoom}
+                  departmentId={activeDepartmentId}
+                  isLab={
+                    modalDuration >= 2 ||
+                    (pendingDrop?.subjectTitle || '').toLowerCase().includes('lab') ||
+                    (pendingDrop?.subjectTitle || '').toLowerCase().includes('practical')
+                  }
+                  day={pendingDrop?.day}
+                  period={pendingDrop?.startPeriod}
+                  duration={modalDuration}
+                  onClashStatusChange={(hasClash, msg) => setModalRoomClash(hasClash ? (msg || 'Room clash') : null)}
                 />
               </div>
             </div>
@@ -1187,7 +1302,8 @@ export const DeptTimetableEditor: React.FC = () => {
               <button
                 type="button"
                 onClick={handleConfirmDrop}
-                className="px-3.5 py-1 text-xs font-semibold rounded bg-primary hover:bg-primary-hover text-white shadow-crisp"
+                disabled={Boolean(modalRoomClash)}
+                className="px-3.5 py-1 text-xs font-semibold rounded bg-primary hover:bg-primary-hover text-white shadow-crisp disabled:opacity-50"
               >
                 Confirm Placement
               </button>
@@ -1195,6 +1311,14 @@ export const DeptTimetableEditor: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Natural-Language & Soft Constraint Manager Dialog */}
+      <NaturalLanguageConstraintManager
+        isOpen={isConstraintManagerOpen}
+        onClose={() => setIsConstraintManagerOpen(false)}
+        departmentId={activeDepartmentId || undefined}
+        departmentCode={activeDepartmentCode || undefined}
+      />
     </div>
   );
 

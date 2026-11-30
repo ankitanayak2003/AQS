@@ -12,10 +12,13 @@ import {
   X,
   Info,
   Loader2,
+  Sliders,
 } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
 import { useDragAutoScroll } from '../../hooks/useDragAutoScroll';
 import { GeneratorCourseTable, GeneratorCourseItem } from '../common/GeneratorCourseTable';
+import { TimetableRoomSelector } from '../common/TimetableRoomSelector';
+import { NaturalLanguageConstraintManager } from '../common/NaturalLanguageConstraintManager';
 import { shouldApplyRemotePlacements } from '../../utils/syncIntegrity';
 import {
   DeanSubject,
@@ -68,6 +71,7 @@ export const DeanTimetableEditor: React.FC = () => {
   const [selectedSemester, setSelectedSemester] = useState('Odd Semester');
   const [selectedDepartment, setSelectedDepartment] = useState('AIDS');
   const [selectedSection, setSelectedSection] = useState('Section A');
+  const [isConstraintManagerOpen, setIsConstraintManagerOpen] = useState(false);
 
   const isFirstYear = selectedStudentYear === 'First Year';
 
@@ -127,6 +131,7 @@ export const DeanTimetableEditor: React.FC = () => {
   const [modalFaculty, setModalFaculty] = useState<string>('');
   const [modalDuration, setModalDuration] = useState<number>(1);
   const [modalRoom, setModalRoom] = useState<string>('');
+  const [modalRoomClash, setModalRoomClash] = useState<string | null>(null);
 
   // Drag-over styling tracking
   const [dragOverCell, setDragOverCell] = useState<string | null>(null);
@@ -161,10 +166,34 @@ export const DeanTimetableEditor: React.FC = () => {
     setHasRunClashCheck(false);
   }, [timetableKey, deanTimetables]);
 
-  // Available subjects from master catalog
+  // Available subjects from master catalog strictly scoped to selected semester and department
   const availableSubjects = useMemo(() => {
-    return deanSubjects;
-  }, [deanSubjects]);
+    const targetSem = isFirstYear
+      ? (selectedSemester.toLowerCase().includes('even') ? 2 : 1)
+      : (selectedStudentYear === 'Second Year'
+      ? (selectedSemester.toLowerCase().includes('even') ? 4 : 3)
+      : selectedStudentYear === 'Third Year'
+      ? (selectedSemester.toLowerCase().includes('even') ? 6 : 5)
+      : (selectedSemester.toLowerCase().includes('even') ? 8 : 7));
+
+    return deanSubjects.filter((s) => {
+      // Semester match: strictly match selected semester
+      const semNum = s.semesterNumber;
+      const semMatches = semNum !== undefined
+        ? semNum === targetSem
+        : (s.studentYear === selectedStudentYear && s.semester === selectedSemester);
+      if (!semMatches) return false;
+
+      // Department match
+      if (isFirstYear) {
+        return !s.department || s.department === null || s.studentYear === 'First Year' || (semNum !== undefined && semNum <= 2);
+      }
+      return (
+        s.department?.toUpperCase() === selectedDepartment.toUpperCase() ||
+        s.allottedDepartmentIds?.some((deptId: string) => deptId.replace('dept_', '').toUpperCase() === selectedDepartment.toUpperCase())
+      );
+    });
+  }, [deanSubjects, selectedStudentYear, selectedSemester, selectedDepartment, isFirstYear]);
 
   // Handle adding a new section
   const handleAddSection = () => {
@@ -224,7 +253,7 @@ export const DeanTimetableEditor: React.FC = () => {
 
         setModalFaculty(defaultFac);
         setModalDuration(defaultDur);
-        setModalRoom(isLabOrIntegrated ? 'Laboratory' : '');
+        setModalRoom('');
         setPendingDrop({
           day,
           startPeriod,
@@ -262,6 +291,13 @@ export const DeanTimetableEditor: React.FC = () => {
   // Confirm placement from modal
   const handleConfirmPlacement = () => {
     if (!pendingDrop) return;
+    if (modalRoomClash) {
+      setToastMsg({
+        type: 'error',
+        text: `Cannot confirm placement: ${modalRoomClash}`,
+      });
+      return;
+    }
     const { day, startPeriod, subject } = pendingDrop;
 
     const newPlacement: DeanPlacement = {
@@ -700,6 +736,16 @@ export const DeanTimetableEditor: React.FC = () => {
 
           {/* Action Buttons */}
           <div className="flex flex-wrap items-center gap-2">
+            <button
+              type="button"
+              onClick={() => setIsConstraintManagerOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-canvas-paper hover:bg-canvas text-primary border border-primary/30 transition-colors shadow-crisp-sm"
+              title="Configure Institutional and Departmental Soft Constraints"
+            >
+              <Sliders className="w-3.5 h-3.5 text-primary" />
+              <span>Constraints & Preferences</span>
+            </button>
+
             <button
               type="button"
               onClick={handleCheckClashes}
@@ -1354,16 +1400,21 @@ export const DeanTimetableEditor: React.FC = () => {
               </div>
 
               {/* Room / Venue */}
-              <div>
-                <label className="block text-[11px] font-mono uppercase tracking-wider text-ink-muted mb-1 font-semibold">
-                  Classroom / Lab Venue
-                </label>
-                <input
-                  type="text"
+              <div className="sm:col-span-2">
+                <TimetableRoomSelector
                   value={modalRoom}
-                  onChange={(e) => setModalRoom(e.target.value)}
-                  placeholder="Optional: leave blank if unassigned"
-                  className="w-full px-3 py-2 text-xs bg-canvas rounded border border-border-beige text-ink focus:outline-none focus:border-primary"
+                  onChange={setModalRoom}
+                  departmentId={selectedDepartment}
+                  isDean={true}
+                  isLab={
+                    modalDuration >= 2 ||
+                    (pendingDrop?.subject.type || '').toLowerCase().includes('lab') ||
+                    (pendingDrop?.subject.type || '').toLowerCase().includes('integrated')
+                  }
+                  day={pendingDrop?.day}
+                  period={pendingDrop?.startPeriod}
+                  duration={modalDuration}
+                  onClashStatusChange={(hasClash, msg) => setModalRoomClash(hasClash ? (msg || 'Room clash') : null)}
                 />
               </div>
             </div>
@@ -1379,7 +1430,8 @@ export const DeanTimetableEditor: React.FC = () => {
               <button
                 type="button"
                 onClick={handleConfirmPlacement}
-                className="px-4 py-1.5 text-xs font-semibold rounded bg-primary hover:bg-primary-hover text-white transition-colors shadow-crisp-sm"
+                disabled={Boolean(modalRoomClash)}
+                className="px-4 py-1.5 text-xs font-semibold rounded bg-primary hover:bg-primary-hover text-white transition-colors shadow-crisp-sm disabled:opacity-50"
               >
                 Confirm Placement
               </button>
@@ -1436,6 +1488,15 @@ export const DeanTimetableEditor: React.FC = () => {
           </div>
         </div>
       )}
+
+      {/* Natural Language Constraint Manager Modal */}
+      <NaturalLanguageConstraintManager
+        isOpen={isConstraintManagerOpen}
+        onClose={() => setIsConstraintManagerOpen(false)}
+        departmentId={selectedDepartment ? `dept_${selectedDepartment.toLowerCase()}` : undefined}
+        departmentCode={selectedDepartment || "INSTITUTION"}
+        onConstraintsChanged={() => {}}
+      />
     </div>
   );
 };

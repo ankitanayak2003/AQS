@@ -21,14 +21,82 @@ export function resolveRealtimeStreamUrl(base = API_BASE_URL): string {
 
 export interface ApiFetchOptions extends RequestInit {
   role?: string;
+  bypassCache?: boolean;
+  _isRetry?: boolean;
 }
 
-let activeTokenGetter: (() => Promise<string | null>) | null = null;
+// ---------------------------------------------------------------------
+// Client-Side In-Flight Deduplication & Memory Cache Layer
+// ---------------------------------------------------------------------
+
+interface ClientCacheEntry<T> {
+  data: T;
+  expiresAt: number;
+}
+
+const clientCache = new Map<string, ClientCacheEntry<any>>();
+const inFlightRequests = new Map<string, Promise<any>>();
+export const DEFAULT_CLIENT_CACHE_TTL_MS = 25_000; // 25 seconds for idempotent GET reads
+
+export const clientCacheMetrics = {
+  hits: 0,
+  misses: 0,
+  deduplications: 0,
+  invalidations: 0,
+};
+
+export function getClientCacheStats() {
+  const total = clientCacheMetrics.hits + clientCacheMetrics.misses;
+  const hitRatio = total > 0 ? Number(((clientCacheMetrics.hits / total) * 100).toFixed(2)) : 0;
+  return {
+    ...clientCacheMetrics,
+    totalLookups: total,
+    hitRatioPercent: hitRatio,
+    activeEntries: clientCache.size,
+    pendingInFlight: inFlightRequests.size,
+  };
+}
+
+export function invalidateClientCache(pattern?: string) {
+  clientCacheMetrics.invalidations++;
+  if (!pattern) {
+    clientCache.clear();
+    return;
+  }
+  const clean = pattern.toLowerCase();
+  for (const key of Array.from(clientCache.keys())) {
+    if (key.toLowerCase().includes(clean)) {
+      clientCache.delete(key);
+    }
+  }
+}
+
+export function clearClientCache() {
+  clientCache.clear();
+  inFlightRequests.clear();
+}
+
+function getInvalidationPatternsForEndpoint(endpoint: string): string[] {
+  const ep = endpoint.toLowerCase();
+  if (ep.includes('/faculty')) return ['/faculty', '/workload-records'];
+  if (ep.includes('/subjects')) return ['/subjects', '/allotments'];
+  if (ep.includes('/allotments')) return ['/allotments', '/workload-records', '/timetables'];
+  if (ep.includes('/timetables') || ep.includes('/timetable-slots')) return ['/timetables', '/timetable-slots'];
+  if (ep.includes('/rooms')) return ['/rooms'];
+  if (ep.includes('/labs')) return ['/labs'];
+  if (ep.includes('/fixed-classrooms')) return ['/fixed-classrooms'];
+  if (ep.includes('/preferences')) return ['/preferences'];
+  if (ep.includes('/departments')) return ['/departments'];
+  if (ep.includes('/constraints')) return ['/constraints'];
+  return [];
+}
+
+let activeTokenGetter: ((forceRefresh?: boolean) => Promise<string | null>) | null = null;
 let cachedInMemoryToken: string | null = null;
 let activeRoleGetter: (() => string | null) | null = null;
 let cachedActiveRole: string | null = null;
 
-export function registerAuthTokenGetter(getter: (() => Promise<string | null>) | null) {
+export function registerAuthTokenGetter(getter: ((forceRefresh?: boolean) => Promise<string | null>) | null) {
   activeTokenGetter = getter;
 }
 
@@ -67,29 +135,29 @@ export function getActiveRole(): string | null {
   return null;
 }
 
-export async function getActiveBearerToken(): Promise<string | null> {
+export async function getActiveBearerToken(forceRefresh = false): Promise<string | null> {
   if (activeTokenGetter) {
     try {
-      const liveToken = await activeTokenGetter();
+      const liveToken = await activeTokenGetter(forceRefresh);
       if (liveToken) {
         cachedInMemoryToken = liveToken;
+        if (typeof window !== 'undefined') {
+          window.sessionStorage.setItem('aqs_auth_token', liveToken);
+        }
         return liveToken;
       }
     } catch {
       // Fall through to cached token
     }
   }
-  if (cachedInMemoryToken) return cachedInMemoryToken;
-  if (typeof window !== 'undefined') {
+  if (!forceRefresh && cachedInMemoryToken) return cachedInMemoryToken;
+  if (!forceRefresh && typeof window !== 'undefined') {
     return window.sessionStorage.getItem('aqs_auth_token') || window.localStorage.getItem('aqs_auth_token');
   }
   return null;
 }
 
-/**
- * Standard fetch wrapper that attaches verified Firebase ID Bearer credentials.
- */
-export async function apiRequest<T>(endpoint: string, options: ApiFetchOptions = {}): Promise<T> {
+async function rawFetch<T>(endpoint: string, options: ApiFetchOptions = {}): Promise<T> {
   const url = `${API_BASE_URL}${endpoint.startsWith('/') ? endpoint : `/${endpoint}`}`;
   const headers = new Headers(options.headers || {});
 
@@ -118,6 +186,23 @@ export async function apiRequest<T>(endpoint: string, options: ApiFetchOptions =
 
   if (!response.ok) {
     if (response.status === 401) {
+      // Attempt transparent token refresh and retry once for protected endpoints
+      if (!options._isRetry && activeTokenGetter) {
+        try {
+          const freshToken = await getActiveBearerToken(true);
+          if (freshToken) {
+            const retryHeaders = new Headers(options.headers || {});
+            retryHeaders.set('Authorization', `Bearer ${freshToken}`);
+            return await rawFetch<T>(endpoint, {
+              ...options,
+              headers: retryHeaders,
+              _isRetry: true,
+            });
+          }
+        } catch {
+          // Token refresh failed, continue to standard session invalidation
+        }
+      }
       setInMemoryAuthToken(null);
       if (typeof window !== 'undefined') {
         window.sessionStorage.removeItem('aqs_auth_token');
@@ -140,6 +225,67 @@ export async function apiRequest<T>(endpoint: string, options: ApiFetchOptions =
   }
 
   return response.json();
+}
+
+/**
+ * Standard fetch wrapper that attaches verified Firebase ID Bearer credentials,
+ * transparently deduplicates in-flight concurrent requests, caches idempotent GET
+ * reads in memory, and purges stale caches on resource mutations.
+ */
+export async function apiRequest<T>(endpoint: string, options: ApiFetchOptions = {}): Promise<T> {
+  const method = (options.method || 'GET').toUpperCase();
+  const isGet = method === 'GET' && !options.body;
+
+  // Handle mutations (POST, PUT, DELETE, PATCH): execute and invalidate matching cache domains
+  if (!isGet) {
+    const result = await rawFetch<T>(endpoint, options);
+    const patterns = getInvalidationPatternsForEndpoint(endpoint);
+    for (const pat of patterns) {
+      invalidateClientCache(pat);
+    }
+    return result;
+  }
+
+  // Handle GET requests: check client cache first
+  const cacheKey = `${endpoint}::${getActiveRole() || ''}`;
+
+  if (!options.bypassCache) {
+    const cached = clientCache.get(cacheKey);
+    if (cached) {
+      if (Date.now() < cached.expiresAt) {
+        clientCacheMetrics.hits++;
+        return Promise.resolve(cached.data);
+      }
+      clientCache.delete(cacheKey);
+    }
+    clientCacheMetrics.misses++;
+
+    // Check in-flight concurrent deduplication
+    const existingFlight = inFlightRequests.get(cacheKey);
+    if (existingFlight) {
+      clientCacheMetrics.deduplications++;
+      return existingFlight as Promise<T>;
+    }
+  }
+
+  // Initiate new network fetch with in-flight deduplication tracking
+  const flightPromise = (async () => {
+    try {
+      const data = await rawFetch<T>(endpoint, options);
+      if (!options.bypassCache) {
+        clientCache.set(cacheKey, {
+          data,
+          expiresAt: Date.now() + DEFAULT_CLIENT_CACHE_TTL_MS,
+        });
+      }
+      return data;
+    } finally {
+      inFlightRequests.delete(cacheKey);
+    }
+  })();
+
+  inFlightRequests.set(cacheKey, flightPromise);
+  return flightPromise;
 }
 
 // =====================================================================
@@ -222,10 +368,17 @@ export const aqsApi = {
     }),
 
   // Subjects
-  getSubjects: (departmentId?: string, semester?: number) => {
+  getSubjects: (arg1?: string | { departmentId?: string; semester?: number; limit?: number }, arg2?: number) => {
     const params = new URLSearchParams();
-    if (departmentId) params.append('department_id', departmentId);
-    if (semester) params.append('semester', semester.toString());
+    if (typeof arg1 === 'object' && arg1 !== null) {
+      if (arg1.departmentId) params.append('department_id', arg1.departmentId);
+      if (arg1.semester) params.append('semester', arg1.semester.toString());
+      params.append('limit', String(arg1.limit || 1000));
+    } else {
+      if (arg1) params.append('department_id', arg1);
+      if (arg2) params.append('semester', arg2.toString());
+      params.append('limit', '1000');
+    }
     const q = params.toString() ? `?${params.toString()}` : '';
     return apiRequest<any[]>(`/subjects${q}`, { role: 'admin' });
   },
@@ -248,19 +401,72 @@ export const aqsApi = {
     }),
 
   // Rooms and Labs
-  getRooms: () => apiRequest<any[]>('/rooms', { role: 'admin' }),
+  getRooms: (params?: { roomType?: string; departmentId?: string; ownershipType?: string; isActive?: boolean; isAvailable?: boolean }) => {
+    const query = new URLSearchParams();
+    if (params?.roomType) query.append('room_type', params.roomType);
+    if (params?.departmentId) query.append('department_id', params.departmentId);
+    if (params?.ownershipType) query.append('ownership_type', params.ownershipType);
+    if (params?.isActive !== undefined) query.append('is_active', String(params.isActive));
+    if (params?.isAvailable !== undefined) query.append('is_available', String(params.isAvailable));
+    const q = query.toString() ? `?${query.toString()}` : '';
+    return apiRequest<any[]>(`/rooms${q}`, { role: 'admin' });
+  },
+  getEligibleRooms: (params?: { departmentId?: string; isLab?: boolean }) => {
+    const query = new URLSearchParams();
+    if (params?.departmentId) query.append('department_id', params.departmentId);
+    if (params?.isLab !== undefined) query.append('is_lab', String(params.isLab));
+    const q = query.toString() ? `?${query.toString()}` : '';
+    return apiRequest<any[]>(`/rooms/eligible${q}`, { role: 'admin' });
+  },
+  createRoom: (payload: any, role: string = 'admin') =>
+    apiRequest<any>('/rooms/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      role,
+    }),
+  updateRoom: (id: string, updates: any, role: string = 'admin') =>
+    apiRequest<any>(`/rooms/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(updates),
+      role,
+    }),
+  toggleRoomActive: (id: string, role: string = 'admin') =>
+    apiRequest<any>(`/rooms/${id}/toggle-active`, {
+      method: 'POST',
+      role,
+    }),
+  deleteRoom: (id: string, role: string = 'admin') =>
+    apiRequest<void>(`/rooms/${id}`, {
+      method: 'DELETE',
+      role,
+    }),
+  checkRoomClash: (params: { roomId: string; day: string; period: number; duration?: number; excludeSlotId?: string }) => {
+    const query = new URLSearchParams();
+    query.append('room_id', params.roomId);
+    query.append('day', params.day);
+    query.append('period', String(params.period));
+    if (params.duration) query.append('duration', String(params.duration));
+    if (params.excludeSlotId) query.append('exclude_slot_id', params.excludeSlotId);
+    return apiRequest<{ has_clash: boolean; conflict?: any; message: string }>(`/rooms/check-clash?${query.toString()}`, { role: 'admin' });
+  },
+  importClassrooms: (dryRun: boolean = false, role: string = 'admin') =>
+    apiRequest<any>(`/rooms/import-classrooms?dry_run=${dryRun}`, {
+      method: 'POST',
+      role,
+    }),
   getLabs: (departmentId?: string) => {
     const q = departmentId ? `?department_id=${encodeURIComponent(departmentId)}` : '';
     return apiRequest<any[]>(`/labs${q}`, { role: 'admin' });
   },
 
   // Allotments
-  getAllotments: (params?: { academicYear?: string; departmentId?: string; semester?: number; section?: string }) => {
+  getAllotments: (params?: { academicYear?: string; departmentId?: string; semester?: number; section?: string; limit?: number }) => {
     const query = new URLSearchParams();
     if (params?.academicYear) query.append('academic_year', params.academicYear);
     if (params?.departmentId) query.append('department_id', params.departmentId);
     if (params?.semester) query.append('semester', params.semester.toString());
     if (params?.section) query.append('section', params.section);
+    query.append('limit', String(params?.limit || 1000));
     const q = query.toString() ? `?${query.toString()}` : '';
     return apiRequest<any[]>(`/allotments${q}`, { role: 'admin' });
   },
@@ -371,12 +577,13 @@ export const aqsApi = {
   generateTimetable: (payload: {
     academic_year?: string;
     semester: number;
-    department_id: string;
+    department_id?: string | null;
     section: string;
     student_count?: number;
     batch_count?: number;
     periods_per_day?: number;
     lunch_period?: number;
+    subject_ids?: string[];
   }) =>
     apiRequest<any>('/timetables/generate', {
       method: 'POST',
@@ -389,6 +596,7 @@ export const aqsApi = {
         batch_count: payload.batch_count || 2,
         periods_per_day: payload.periods_per_day || 7,
         lunch_period: payload.lunch_period || 5,
+        ...(payload.subject_ids ? { subject_ids: payload.subject_ids } : {}),
       }),
       role: 'coordinator',
     }),
@@ -479,7 +687,7 @@ export const aqsApi = {
       is_active: boolean;
       assigned_roles: string[];
       portal_view?: string;
-    }>('/auth/me', { headers });
+    }>('/auth/me', { headers, bypassCache: true });
   },
 
   validateSelectedRole: (selectedRole: string, bearerToken?: string) => {
@@ -507,4 +715,119 @@ export const aqsApi = {
       headers,
     });
   },
+
+  // Soft Constraints & Natural Language Scheduling Preferences
+  getSoftConstraints: (departmentId?: string, category?: string) => {
+    const q = new URLSearchParams();
+    if (departmentId) q.append('department_id', departmentId);
+    if (category) q.append('category', category);
+    const qs = q.toString() ? `?${q.toString()}` : '';
+    return apiRequest<SoftConstraint[]>(`/constraints${qs}`, { role: 'coordinator' });
+  },
+
+  createSoftConstraint: (payload: Partial<SoftConstraint>) =>
+    apiRequest<SoftConstraint>('/constraints/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      role: 'coordinator',
+    }),
+
+  updateSoftConstraint: (id: string, payload: Partial<SoftConstraint>) =>
+    apiRequest<SoftConstraint>(`/constraints/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+      role: 'coordinator',
+    }),
+
+  toggleSoftConstraint: (id: string) =>
+    apiRequest<SoftConstraint>(`/constraints/${id}/toggle`, {
+      method: 'POST',
+      role: 'coordinator',
+    }),
+
+  deleteSoftConstraint: (id: string) =>
+    apiRequest<void>(`/constraints/${id}`, {
+      method: 'DELETE',
+      role: 'coordinator',
+    }),
+
+  parseConstraintInstruction: (instruction: string, departmentId?: string) =>
+    apiRequest<ConstraintPreviewResponse>('/constraints/parse-instruction', {
+      method: 'POST',
+      body: JSON.stringify({ instruction, department_id: departmentId }),
+      role: 'coordinator',
+      bypassCache: true,
+    }),
+
+  applyConstraintOperation: (payload: any) =>
+    apiRequest<any>('/constraints/apply', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      role: 'coordinator',
+    }),
+
+  revertConstraintOperation: () =>
+    apiRequest<any>('/constraints/revert', {
+      method: 'POST',
+      role: 'coordinator',
+    }),
+
+  getConstraintCatalogue: () =>
+    apiRequest<{
+      supported_soft_constraints: any[];
+      protected_hard_constraints: any[];
+    }>('/constraints/catalogue', { role: 'coordinator' }),
+
+  getConstraintAuditHistory: (scopeType?: string, scopeId?: string, limit: number = 50) => {
+    const q = new URLSearchParams();
+    if (scopeType) q.append('scope_type', scopeType);
+    if (scopeId) q.append('scope_id', scopeId);
+    q.append('limit', limit.toString());
+    return apiRequest<any[]>(`/constraints/history?${q.toString()}`, { role: 'coordinator', bypassCache: true });
+  },
 };
+
+export interface SoftConstraint {
+  id: string;
+  name: string;
+  description?: string;
+  category: string;
+  scope_type: 'INSTITUTION' | 'BASIC_SCIENCE' | 'DEPARTMENT' | 'FACULTY' | 'ROOM' | string;
+  scope_id: string;
+  weight: number;
+  priority: number;
+  is_enabled: boolean;
+  parameters: Record<string, any>;
+  rule_type: string;
+  created_by?: string;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface ConstraintPreviewResponse {
+  operation: string;
+  target_rule_type?: string;
+  rule_type?: string;
+  constraint_id?: string;
+  category?: string;
+  rule_name?: string;
+  name?: string;
+  description?: string;
+  weight?: number;
+  current_weight?: number;
+  requested_weight?: number;
+  priority?: number;
+  scope_type?: string;
+  scope_id?: string;
+  parameters?: Record<string, any>;
+  target_id?: string;
+  explanation: string;
+  is_safe: boolean;
+  safety_message?: string;
+  rejection_reason?: string;
+  confidence_score?: number;
+  requires_confirmation?: boolean;
+  requires_clarification?: boolean;
+  is_supported?: boolean;
+  intent?: string;
+}

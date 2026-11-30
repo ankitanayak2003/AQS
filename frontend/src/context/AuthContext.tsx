@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback, useRef } from 'react';
-import { aqsApi, registerAuthTokenGetter, setInMemoryAuthToken, setActiveRole } from '../services/api';
+import { aqsApi, registerAuthTokenGetter, setInMemoryAuthToken, setActiveRole, clearClientCache } from '../services/api';
 import {
   browserLocalPersistence,
   browserSessionPersistence,
@@ -43,6 +43,7 @@ interface AuthContextType {
 const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 function clearLocalAuthStorage() {
+  clearClientCache();
   setInMemoryAuthToken(null);
   setActiveRole(null);
   if (typeof window !== 'undefined') {
@@ -151,9 +152,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
 
     const auth = getFirebaseAuth();
-    registerAuthTokenGetter(async () => {
+    registerAuthTokenGetter(async (forceRefresh = false) => {
       if (!auth.currentUser) return null;
-      return auth.currentUser.getIdToken();
+      return auth.currentUser.getIdToken(forceRefresh);
     });
 
     // Handle redirect sign-in result if popup fallback triggered a redirect

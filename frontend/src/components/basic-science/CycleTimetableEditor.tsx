@@ -12,10 +12,14 @@ import {
   X,
   Sparkles,
   Loader2,
+  Sliders,
 } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
+import { aqsApi } from '../../services/api';
 import { useDragAutoScroll } from '../../hooks/useDragAutoScroll';
 import { GeneratorCourseTable, GeneratorCourseItem } from '../common/GeneratorCourseTable';
+import { TimetableRoomSelector } from '../common/TimetableRoomSelector';
+import { NaturalLanguageConstraintManager } from '../common/NaturalLanguageConstraintManager';
 import { DownloadPdfButton } from '../common/DownloadPdfButton';
 import { getTimetablePdfFilename } from '../../utils/timetablePdfExport';
 import smvitmLogo from '../../assets/smvitm_logo.webp';
@@ -119,6 +123,7 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
 
   // Section Modal State
   const [showAddSectionModal, setShowAddSectionModal] = useState(false);
+  const [isConstraintManagerOpen, setIsConstraintManagerOpen] = useState(false);
   const [newSectionName, setNewSectionName] = useState('');
 
   // Active composite key
@@ -128,6 +133,7 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
   const [placements, setPlacements] = useState<BasicSciencePlacement[]>([]);
   const [isLocked, setIsLocked] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
 
   // Status notifications
   const [toastMsg, setToastMsg] = useState<{
@@ -149,6 +155,7 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
   const [modalFaculty, setModalFaculty] = useState<string>('');
   const [modalDuration, setModalDuration] = useState<number>(1);
   const [modalRoom, setModalRoom] = useState<string>('');
+  const [modalRoomClash, setModalRoomClash] = useState<string | null>(null);
 
   // Drag-over styling tracking
   const [dragOverCell, setDragOverCell] = useState<string | null>(null);
@@ -390,6 +397,13 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
   // Confirm placement from modal
   const handleConfirmPlacement = () => {
     if (!pendingDrop) return;
+    if (modalRoomClash) {
+      setToastMsg({
+        type: 'error',
+        text: `Cannot confirm placement: ${modalRoomClash}`,
+      });
+      return;
+    }
     const { day, startPeriod, subject } = pendingDrop;
     const duration = modalDuration;
 
@@ -583,114 +597,94 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
     return clashes.some((c) => c.placementId === id);
   };
 
-  // Timetable Generation Action (Gemini-Assisted)
-  const handleGenerateTimetable = () => {
+  // Timetable Generation Action with Centralized Google OR-Tools CP-SAT Solver
+  const handleGenerateTimetable = async () => {
     if (subjects.length === 0) {
-      alert(`No subjects defined for ${cycle} Cycle on Page 1. Please allocate subjects and faculty first.`);
+      setToastMsg({
+        type: 'error',
+        text: `No subjects defined for ${cycle} Cycle on Page 1. Please allocate subjects and faculty first.`,
+      });
       return;
     }
 
-    // Step 1: Keep Dean-locked institutional slots intact
-    const generated: BasicSciencePlacement[] = placements.filter((p) => p.isDeanLocked);
+    setIsGenerating(true);
+    const initiatedKey = timetableKey;
+    try {
+      const cleanAy = selectedAcademicYear.replace('–', '-').trim();
+      const semNum = selectedSemester.toLowerCase().includes('even') ? 2 : 1;
+      const cleanSec = selectedSection.replace(/Section\s*/i, '').trim().toUpperCase();
+      const subIds = subjects.map((s) => s.id);
 
-    // Step 2: Parse optional Gemini soft constraints
-    const constraintsLower = (softConstraints || '').toLowerCase();
-    const preferMorningPracticals =
-      constraintsLower.includes('morning') || constraintsLower.includes('early');
-    const avoidAfterLunchMath =
-      constraintsLower.includes('lunch') || constraintsLower.includes('afternoon');
+      const res = await aqsApi.generateTimetable({
+        academic_year: cleanAy,
+        semester: semNum,
+        department_id: undefined, // First Year cycle timetables must have department_id = null
+        section: cleanSec,
+        subject_ids: subIds.length > 0 ? subIds : undefined,
+      });
 
-    // Step 3: Categorize subjects
-    const practicalSubs = subjects.filter((s) => s.type === 'Practical');
-    const theorySubs = subjects.filter((s) => s.type !== 'Practical');
+      if (!isMountedRef.current || activeScopeRef.current !== initiatedKey) {
+        return;
+      }
 
-    // Slot map: day -> period -> occupied
-    const isOccupied = (d: string, p: number) => {
-      return generated.some((g) => g.day === d && g.startPeriod <= p && p < g.startPeriod + g.duration);
-    };
-
-    // Allocate practicals (2 consecutive periods)
-    practicalSubs.forEach((ps, idx) => {
-      const targetDays: (typeof DAYS)[number][] = [
-        'Monday',
-        'Tuesday',
-        'Wednesday',
-        'Thursday',
-      ];
-      const targetDay = targetDays[idx % targetDays.length];
-
-      // If user preferred morning practicals via soft constraint, target period 3 (11:10-1:00) or 1; otherwise period 6 (3:00-4:45)
-      const preferredStart = preferMorningPracticals ? 3 : 6;
-      const startP = !isOccupied(targetDay, preferredStart) && !isOccupied(targetDay, preferredStart + 1)
-        ? preferredStart
-        : !isOccupied(targetDay, 6)
-        ? 6
-        : 3;
-
-      if (!isOccupied(targetDay, startP) && !isOccupied(targetDay, startP + 1)) {
-        generated.push({
-          id: `gen-p-${idx}-${Date.now()}`,
-          day: targetDay,
-          startPeriod: startP,
-          duration: 2,
-          subjectId: ps.id,
-          subjectCode: ps.code || '',
-          subjectName: ps.name,
-          facultyName: ps.facultyNames.join(', ') || 'Assigned Faculty',
-          room: `${cycle} Lab`,
-          isMerged: true,
+      if (!res || res.status === 'INFEASIBLE' || !res.slots || res.slots.length === 0) {
+        const errorReason =
+          res?.diagnostics?.reason ||
+          res?.validation_messages?.[0] ||
+          'Timetable generation is infeasible with current lab, room, or workload constraints.';
+        setToastMsg({
+          type: 'error',
+          text: `Timetable generation was infeasible: ${errorReason}`,
         });
+        return;
       }
-    });
 
-    // Allocate remaining theory subjects across available slots
-    let theoryIdx = 0;
-    DAYS.forEach((d) => {
-      // Teaching periods 1 to 7
-      for (let p = 1; p <= 7; p++) {
-        if (!isOccupied(d, p)) {
-          if (theorySubs.length > 0) {
-            let chosenSub = theorySubs[theoryIdx % theorySubs.length];
+      // Map backend CP-SAT generated slots to BasicSciencePlacement
+      const mappedPlacements: BasicSciencePlacement[] = res.slots.map((s: any) => {
+        const rawDay = s.day || 'Monday';
+        const dayName = (rawDay.charAt(0).toUpperCase() + rawDay.slice(1).toLowerCase()) as any;
+        const isLocked = Boolean(s.is_locked || (s.id && s.id.includes('locked')));
+        const matchedSub = subjects.find(
+          (sub) => sub.id === s.subject_id || (sub.code && sub.code === s.subject_id)
+        );
+        return {
+          id: s.id,
+          day: dayName,
+          startPeriod: s.slot_number,
+          duration: s.duration_slots || 1,
+          subjectId: s.subject_id,
+          subjectCode: matchedSub?.code || s.subject_id || '',
+          subjectName: matchedSub?.name || s.subject_name || s.allocation_notes || s.subject_id,
+          facultyName: s.faculty_name || s.faculty_id || matchedSub?.facultyNames?.join(', ') || 'Assigned Faculty',
+          room: s.lab_id
+            ? `${cycle} Lab (${s.lab_id})`
+            : (s.room_name || (s.room_id && !s.room_id.toLowerCase().includes('provisional') ? s.room_id : `${cycle} Classroom`)),
+          isMerged: Boolean(s.is_lab || (s.duration_slots && s.duration_slots >= 2)),
+          isDeanLocked: isLocked,
+          lockedReason: isLocked ? (s.lock_reason || 'Dean-Locked Institutional Slot') : undefined,
+        };
+      });
 
-            // Soft constraint: avoid scheduling complex maths immediately after lunch (Period 5)
-            if (avoidAfterLunchMath && p === 5 && chosenSub.name.toLowerCase().includes('math')) {
-              theoryIdx++;
-              chosenSub = theorySubs[theoryIdx % theorySubs.length];
-            }
+      isDirtyRef.current = true;
+      setPlacements(mappedPlacements);
+      setClashes([]);
+      setHasRunClashCheck(false);
 
-            generated.push({
-              id: `gen-t-${d}-${p}-${Date.now()}`,
-              day: d,
-              startPeriod: p,
-              duration: 1,
-              subjectId: chosenSub.id,
-              subjectCode: chosenSub.code || '',
-              subjectName: chosenSub.name,
-              facultyName: chosenSub.facultyNames[0] || 'Faculty Member',
-              room: undefined,
-              isMerged: false,
-            });
-            theoryIdx++;
-          }
-        }
+      setToastMsg({
+        type: 'success',
+        text: `Successfully generated ${cycle} Cycle timetable with ${mappedPlacements.length} slots via OR-Tools CP-SAT! Click "Save Draft" to persist.`,
+      });
+    } catch (err: any) {
+      console.error('Failed to generate Basic Science timetable:', err);
+      setToastMsg({
+        type: 'error',
+        text: `Generation failed: ${err.message || 'Server or network error'}`,
+      });
+    } finally {
+      if (isMountedRef.current) {
+        setIsGenerating(false);
       }
-    });
-
-    isDirtyRef.current = true;
-    setPlacements(generated);
-    setClashes([]);
-    setHasRunClashCheck(false);
-
-    const softNote = softConstraints.trim()
-      ? ' Applied Gemini soft constraints: ' +
-        (preferMorningPracticals ? 'morning practicals prioritized, ' : '') +
-        (avoidAfterLunchMath ? 'post-lunch difficulty balanced.' : 'preferences structured.')
-      : ' Generated standard balanced schedule.';
-
-    setToastMsg({
-      type: 'info',
-      text: `Preview generated for ${cycle} Cycle (${selectedSection}).${softNote} Click "Save Draft" to persist to Firestore.`,
-    });
+    }
   };
 
   // Save Draft
@@ -901,17 +895,31 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
+              onClick={() => setIsConstraintManagerOpen(true)}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-canvas-paper hover:bg-canvas text-primary border border-primary/30 transition-colors shadow-crisp-sm"
+              title="Configure Natural-Language and Objective Soft Constraints"
+            >
+              <Sliders className="w-3.5 h-3.5 text-primary" />
+              <span>Constraints & Preferences</span>
+            </button>
+
+            <button
+              type="button"
               onClick={handleGenerateTimetable}
-              disabled={isLocked}
+              disabled={isLocked || isGenerating}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border transition-colors shadow-crisp-sm ${
-                isLocked
+                isLocked || isGenerating
                   ? 'bg-canvas-muted text-ink-light border-border-beige cursor-not-allowed'
                   : 'bg-primary-subtle hover:bg-primary-subtle/80 text-primary border-primary'
               }`}
-              title="Automatically generate schedule respecting Dean slots and Gemini soft constraints"
+              title="Automatically generate schedule respecting Dean slots and constraints"
             >
-              <Sparkles className="w-3.5 h-3.5 text-primary" />
-              <span>Generate Timetable</span>
+              {isGenerating ? (
+                <Loader2 className="w-3.5 h-3.5 text-primary animate-spin" />
+              ) : (
+                <Sparkles className="w-3.5 h-3.5 text-primary" />
+              )}
+              <span>{isGenerating ? 'Generating...' : 'Generate Timetable'}</span>
             </button>
 
             <button
@@ -1655,16 +1663,20 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
               </div>
 
               {/* Classroom / Lab Room */}
-              <div>
-                <label className="block text-[11px] font-mono uppercase tracking-wider text-ink-muted mb-1 font-semibold">
-                  Classroom / Laboratory Venue
-                </label>
-                <input
-                  type="text"
+              <div className="sm:col-span-2">
+                <TimetableRoomSelector
                   value={modalRoom}
-                  onChange={(e) => setModalRoom(e.target.value)}
-                  placeholder="Optional: leave blank if unassigned"
-                  className="w-full px-3 py-2 text-xs bg-canvas rounded border border-border-beige text-ink focus:outline-none focus:border-primary"
+                  onChange={setModalRoom}
+                  departmentId="dept_basic_science"
+                  isLab={
+                    modalDuration >= 2 ||
+                    (pendingDrop?.subject.type || '').toLowerCase().includes('lab') ||
+                    (pendingDrop?.subject.type || '').toLowerCase().includes('practical')
+                  }
+                  day={pendingDrop?.day}
+                  period={pendingDrop?.startPeriod}
+                  duration={modalDuration}
+                  onClashStatusChange={(hasClash, msg) => setModalRoomClash(hasClash ? (msg || 'Room clash') : null)}
                 />
               </div>
             </div>
@@ -1680,7 +1692,8 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
               <button
                 type="button"
                 onClick={handleConfirmPlacement}
-                className="px-4 py-1.5 text-xs font-semibold rounded bg-primary hover:bg-primary-hover text-white transition-colors shadow-crisp-sm"
+                disabled={Boolean(modalRoomClash)}
+                className="px-4 py-1.5 text-xs font-semibold rounded bg-primary hover:bg-primary-hover text-white transition-colors shadow-crisp-sm disabled:opacity-50"
               >
                 Confirm Placement
               </button>
@@ -1737,6 +1750,15 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
           </div>
         </div>
       )}
+
+      {/* Natural Language Constraint Manager Modal */}
+      <NaturalLanguageConstraintManager
+        isOpen={isConstraintManagerOpen}
+        onClose={() => setIsConstraintManagerOpen(false)}
+        departmentId="dept_basic_science"
+        departmentCode={cycle.toUpperCase()}
+        onConstraintsChanged={() => {}}
+      />
     </div>
   );
 };

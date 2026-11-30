@@ -278,7 +278,9 @@ export function resolveSectionAllocation(
     courseCode?: string;
     academicYear?: string;
     semester?: string;
+    semesterNum?: number;
     section?: string;
+    facultyName?: string;
     facultyNames?: string[];
   }>,
   subjectId: string,
@@ -291,6 +293,7 @@ export function resolveSectionAllocation(
   const cleanSec = section.replace(/Section\s*/i, '').trim().toUpperCase();
   const cleanSem = semester.trim().toLowerCase();
   const cleanCode = courseCode.trim().toUpperCase();
+  const semNumCandidate = parseInt(cleanSem.replace(/\D/g, ''), 10);
 
   const match = allocations.find((a) => {
     const subMatch =
@@ -302,15 +305,23 @@ export function resolveSectionAllocation(
     if (cleanAy && aAy && aAy !== cleanAy) return false;
 
     const aSem = (a.semester || '').trim().toLowerCase();
-    if (cleanSem && aSem && aSem !== cleanSem) return false;
+    const aSemNum = a.semesterNum;
+    if (cleanSem && aSem) {
+      const semMatches =
+        aSem === cleanSem ||
+        (aSemNum !== undefined && !isNaN(semNumCandidate) && aSemNum === semNumCandidate) ||
+        (cleanSem.includes('odd') && ((aSemNum && aSemNum % 2 !== 0) || aSem.includes('odd'))) ||
+        (cleanSem.includes('even') && ((aSemNum && aSemNum % 2 === 0) || aSem.includes('even')));
+      if (!semMatches) return false;
+    }
 
     const aSec = (a.section || '').replace(/Section\s*/i, '').trim().toUpperCase();
-    if (cleanSec && aSec !== cleanSec) return false;
+    if (cleanSec && aSec && aSec !== cleanSec) return false;
 
     return true;
   });
 
-  return match?.facultyNames?.[0] || '';
+  return (match as any)?.facultyName || match?.facultyNames?.[0] || '';
 }
 
 /**

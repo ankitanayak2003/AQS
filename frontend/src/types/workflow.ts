@@ -129,7 +129,10 @@ export interface DeanSubject {
   academicYear?: string;
   studentYear?: string; // First, Second, Third, Fourth
   semester?: string; // Odd, Even
+  semesterNumber?: number; // 1 to 8
   department?: string | null;
+  departmentId?: string | null;
+  allottedDepartmentIds?: string[];
   section?: string;
 }
 
@@ -168,6 +171,7 @@ export interface BasicScienceSubject {
   credits?: number | string;
   numFaculty: number;
   facultyNames: string[];
+  semesterNumber?: number; // 1 or 2
 }
 
 export interface BasicSciencePlacement {
@@ -250,6 +254,8 @@ export interface DeptSubjectItem {
   studentYear: 'Second Year' | 'Third Year' | 'Fourth Year';
   semester: 'Odd Semester' | 'Even Semester';
   semNumber: string;
+  semesterNumber?: number; // 1 to 8
+  departmentId?: string | null;
   type: 'Theory' | 'Laboratory' | 'Integrated' | 'Elective' | 'Institutional' | string;
   hoursPerWeek: number;
   venue: string;
