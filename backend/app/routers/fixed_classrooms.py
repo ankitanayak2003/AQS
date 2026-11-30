@@ -9,6 +9,8 @@ from fastapi import APIRouter, Depends, Query, status, HTTPException
 from app.models.entities import FixedClassroomAssignment
 from app.schemas.entities import FixedClassroomCreate, FixedClassroomUpdate
 from app.repositories import fixed_classroom_repository
+from app.core.config import settings
+from app.core.cache import cache_manager
 from app.core.dependencies import (
     require_coordinator_or_admin,
     get_optional_user_context,
@@ -63,6 +65,7 @@ async def create_fixed_classroom_assignment(
     }
 
     created = await fixed_classroom_repository.create(doc_id, data)
+    await cache_manager.invalidate_facilities()
     realtime_broadcaster.broadcast("FIXED_CLASSROOM_UPDATED", doc_id, data)
     return created
 
@@ -76,7 +79,14 @@ async def list_fixed_classrooms(
     section: Optional[str] = None,
     auth_ctx: AuthContext = Depends(get_optional_user_context),
 ):
-    """Lists fixed classroom assignments with department isolation."""
+    """Lists fixed classroom assignments with department isolation and Cache-Aside optimization."""
+    cache_key = None
+    if not department_id and not academic_year and not semester and not section and not auth_ctx.is_coordinator:
+        cache_key = cache_manager.key_fixed_classrooms()
+        cached = await cache_manager.get(cache_key)
+        if cached is not None:
+            return cached
+
     filters = {}
     if auth_ctx.is_coordinator and not auth_ctx.is_admin and not auth_ctx.is_basic_science_coordinator:
         target_dept = department_id or auth_ctx.department_id
@@ -92,7 +102,10 @@ async def list_fixed_classrooms(
     if section:
         filters["section"] = section.upper()
 
-    return await fixed_classroom_repository.list_all(filters=filters)
+    results = await fixed_classroom_repository.list_all(filters=filters)
+    if cache_key and results:
+        await cache_manager.set(cache_key, results, ttl_seconds=settings.CACHE_TTL_ROOMS)
+    return results
 
 
 @router.get("/{assignment_id}", response_model=FixedClassroomAssignment)
@@ -138,5 +151,6 @@ async def update_fixed_classroom_assignment(
     updated = await fixed_classroom_repository.update(
         assignment_id, payload.model_dump(exclude_unset=True)
     )
+    await cache_manager.invalidate_facilities()
     realtime_broadcaster.broadcast("FIXED_CLASSROOM_UPDATED", assignment_id, updated)
     return updated

@@ -33,6 +33,8 @@ from app.core.dependencies import (
 )
 from app.core.realtime import realtime_broadcaster
 from app.core.firebase import firebase_manager
+from app.core.config import settings
+from app.core.cache import cache_manager
 from firebase_admin import auth as fb_auth
 
 logger = logging.getLogger("faculty_timetable.faculty")
@@ -63,6 +65,7 @@ async def create_faculty(
     data = payload.model_dump()
     data["id"] = doc_id
     created = await faculty_repository.create(doc_id, data)
+    await cache_manager.invalidate_faculty(department_id=payload.department_id, faculty_id=doc_id)
     realtime_broadcaster.broadcast("FACULTY_CREATED", doc_id, {"name": payload.name, "department_id": payload.department_id})
     return created
 
@@ -78,7 +81,7 @@ async def list_faculty(
     auth_ctx: AuthContext = Depends(require_faculty_or_above),
 ):
     """
-    Lists faculty profiles with strict multi-tenancy isolation:
+    Lists faculty profiles with strict multi-tenancy isolation and Cache-Aside optimization:
     - Dean / Principal / Admin: Can view faculty from every department.
     - Basic Science Coordinator: Can view faculty across all departments (to inspect cross-department teaching).
     - Department Coordinator / HOD: Restricted strictly to their assigned department.
@@ -110,7 +113,18 @@ async def list_faculty(
     if is_active is not None:
         filters["is_active"] = is_active
 
-    return await faculty_repository.list_all(filters=filters, limit=limit, offset=offset)
+    cache_key = None
+    if offset == 0 and not designation and is_active is None:
+        effective_dept = filters.get("department_id")
+        cache_key = cache_manager.key_faculty_list(department_id=effective_dept, scope_role=auth_ctx.role.value)
+        cached = await cache_manager.get(cache_key)
+        if cached is not None:
+            return cached
+
+    results = await faculty_repository.list_all(filters=filters, limit=limit, offset=offset)
+    if cache_key and results:
+        await cache_manager.set(cache_key, results, ttl_seconds=settings.CACHE_TTL_FACULTY)
+    return results
 
 
 @router.get("/{faculty_id}", response_model=FacultyProfile)
@@ -119,10 +133,15 @@ async def get_faculty(
     auth_ctx: AuthContext = Depends(require_faculty_or_above),
 ):
     """
-    Fetches a specific faculty profile by ID.
+    Fetches a specific faculty profile by ID with Cache-Aside optimization.
     Enforces that Department Coordinators cannot access faculty from other departments via URL manipulation.
     """
-    fac = await faculty_repository.get_or_raise(faculty_id)
+    cache_key = cache_manager.key_faculty_detail(faculty_id)
+    fac = await cache_manager.get(cache_key)
+    if fac is None:
+        fac = await faculty_repository.get_or_raise(faculty_id)
+        await cache_manager.set(cache_key, fac, ttl_seconds=settings.CACHE_TTL_FACULTY)
+
     fac_dept = fac.get("department_id")
 
     if auth_ctx.is_dean or auth_ctx.is_principal or auth_ctx.is_admin or auth_ctx.is_basic_science_coordinator:
@@ -153,6 +172,8 @@ async def update_faculty(
         check_department_access(auth_ctx, payload.department_id)
 
     updated = await faculty_repository.update(faculty_id, payload.model_dump(exclude_unset=True))
+    target_dept = payload.department_id or existing.get("department_id")
+    await cache_manager.invalidate_faculty(department_id=target_dept, faculty_id=faculty_id)
 
     # Synchronize user active state if is_active changed
     if payload.is_active is not None:
@@ -162,6 +183,7 @@ async def update_faculty(
                 users = await user_repository.list_all(filters={"email": email}, limit=1)
                 for u in users:
                     await user_repository.update(u["id"], {"is_active": payload.is_active})
+                    await cache_manager.invalidate_user(u["id"])
                     if firebase_manager.is_initialized:
                         try:
                             fb_auth.update_user(u["id"], disabled=not payload.is_active)
@@ -169,6 +191,9 @@ async def update_faculty(
                             pass
             except Exception as exc:
                 logger.warning("Could not synchronize user active state for %s: %s", email, exc)
+
+    realtime_broadcaster.broadcast("FACULTY_UPDATED", faculty_id, {"faculty_id": faculty_id})
+    return updated
 
     realtime_broadcaster.broadcast("FACULTY_UPDATED", faculty_id, {"faculty_id": faculty_id})
     return updated
@@ -270,6 +295,10 @@ async def provision_faculty_login(
         },
     )
 
+    await cache_manager.invalidate_faculty(department_id=target_dept, faculty_id=faculty_id)
+    if uid:
+        await cache_manager.invalidate_user(uid)
+
     action_text = "enabled and provisioned" if payload.enable_login else "disabled and revoked"
     realtime_broadcaster.broadcast(
         "FACULTY_UPDATED",
@@ -342,4 +371,5 @@ async def delete_faculty(
             logger.warning("Could not revoke user access for deleted faculty %s: %s", email, exc)
 
     await faculty_repository.delete(faculty_id)
+    await cache_manager.invalidate_faculty(department_id=existing.get("department_id"), faculty_id=faculty_id)
     realtime_broadcaster.broadcast("FACULTY_DELETED", faculty_id, {"faculty_id": faculty_id})

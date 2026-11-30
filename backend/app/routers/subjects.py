@@ -9,6 +9,8 @@ from app.repositories import (
     allotment_repository,
     timetable_slot_repository,
 )
+from app.core.config import settings
+from app.core.cache import cache_manager
 from app.core.dependencies import (
     get_current_user_context,
     require_coordinator_or_admin,
@@ -68,6 +70,7 @@ async def create_subject(
     data = payload.model_dump()
     data["id"] = doc_id
     created = await subject_repository.create(doc_id, data)
+    await cache_manager.invalidate_subjects(department_id=payload.department_id, subject_id=doc_id)
     return created
 
 
@@ -77,12 +80,20 @@ async def list_subjects(
     department_id: Optional[str] = None,
     semester: Optional[int] = Query(default=None, ge=1, le=8),
     subject_type: Optional[SubjectType] = None,
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: int = Query(default=1000, ge=1, le=2000),
     offset: int = Query(default=0, ge=0),
     auth_ctx: AuthContext = Depends(get_current_user_context),
 ):
-    """Lists subjects filtered by department, semester, and type. Scoped by role/department."""
+    """Lists subjects filtered by department, semester, and type with Cache-Aside optimization."""
+    actual_offset = getattr(offset, "default", offset) if not isinstance(offset, int) else offset
+    actual_limit = getattr(limit, "default", limit) if not isinstance(limit, int) else limit
+    actual_semester = getattr(semester, "default", semester) if not isinstance(semester, int) and semester is not None else semester
+
     filters = {}
+    is_bs_unscoped = False
+    is_dept_scoped = False
+    target_dept = None
+
     if auth_ctx.is_admin:
         if department_id:
             filters["department_id"] = department_id
@@ -90,6 +101,8 @@ async def list_subjects(
         if department_id:
             check_department_access(auth_ctx, department_id)
             filters["department_id"] = department_id
+        else:
+            is_bs_unscoped = True
     else:
         target_dept = department_id or auth_ctx.department_id
         check_department_access(auth_ctx, target_dept)
@@ -99,14 +112,68 @@ async def list_subjects(
                 detail="Department access violation: Caller has no assigned department.",
             )
         filters["department_id"] = target_dept
+        is_dept_scoped = True
 
-    if semester:
-        filters["semester"] = semester
+    if actual_semester:
+        filters["semester"] = actual_semester
     if subject_type:
         filters["subject_type"] = subject_type.value
-    results = await subject_repository.list_all(filters=filters, limit=limit, offset=offset)
-    if auth_ctx.is_basic_science_coordinator and not department_id:
-        results = [s for s in results if is_basic_science_subject_doc(s)]
+
+    cache_key = None
+    if actual_offset == 0 and not subject_type and not is_bs_unscoped and not is_dept_scoped:
+        effective_dept = filters.get("department_id")
+        cache_key = cache_manager.key_subjects_list(
+            department_id=effective_dept, semester=actual_semester, scope_role=auth_ctx.role.value
+        )
+        cached = await cache_manager.get(cache_key)
+        if cached is not None:
+            return cached
+
+    if is_bs_unscoped:
+        # Fetch comprehensive subject set and ensure all basic science and First Year subjects are included
+        all_subs = await subject_repository.list_all(filters={"semester": actual_semester} if actual_semester else None, limit=1000, offset=0)
+        results = [
+            s for s in all_subs
+            if is_basic_science_subject_doc(s) or (s.get("semester") in (1, 2)) or (s.get("department_id") in BASIC_SCIENCE_DEPARTMENTS)
+        ]
+        if actual_semester:
+            results = [s for s in results if s.get("semester") == actual_semester]
+        if subject_type:
+            results = [s for s in results if s.get("course_type") == subject_type.value or s.get("subject_type") == subject_type.value]
+        return results[actual_offset : actual_offset + actual_limit]
+
+    results = await subject_repository.list_all(filters=filters, limit=actual_limit, offset=actual_offset)
+
+    if is_dept_scoped and target_dept:
+        # Also include subjects that are allotted to this department for curriculum coverage (e.g. Mathematics, Shared CSE, Humanities)
+        allot_filters = {"department_id": target_dept}
+        if actual_semester:
+            allot_filters["semester"] = actual_semester
+        dept_allots = await allotment_repository.list_all(filters=allot_filters, limit=500)
+        allot_sub_ids = {a.get("subject_id") for a in dept_allots if a.get("subject_id")}
+
+        existing_ids = {s.get("id") for s in results}
+        for sub_id in allot_sub_ids:
+            if sub_id not in existing_ids:
+                sub = await subject_repository.get_by_id(sub_id)
+                if sub:
+                    if actual_semester is None or sub.get("semester") == actual_semester:
+                        if not subject_type or sub.get("course_type") == subject_type.value or sub.get("subject_type") == subject_type.value:
+                            results.append(sub)
+                            existing_ids.add(sub_id)
+
+        # Include service department subjects (Math, Humanities) matching the requested semester
+        if actual_semester and actual_semester >= 3:
+            for s_dept in ("dept_math", "dept_humanities"):
+                service_subs = await subject_repository.list_all(filters={"department_id": s_dept, "semester": actual_semester}, limit=100)
+                for s_sub in service_subs:
+                    if s_sub.get("id") not in existing_ids:
+                        if not subject_type or s_sub.get("course_type") == subject_type.value or s_sub.get("subject_type") == subject_type.value:
+                            results.append(s_sub)
+                            existing_ids.add(s_sub.get("id"))
+
+    if cache_key and results:
+        await cache_manager.set(cache_key, results, ttl_seconds=settings.CACHE_TTL_SUBJECTS)
     return results
 
 
@@ -115,8 +182,13 @@ async def get_subject(
     subject_id: str,
     auth_ctx: AuthContext = Depends(get_current_user_context),
 ):
-    """Fetches subject details by ID with role and department verification."""
-    subject = await subject_repository.get_or_raise(subject_id)
+    """Fetches subject details by ID with role and department verification and Cache-Aside optimization."""
+    cache_key = cache_manager.key_subject_detail(subject_id)
+    subject = await cache_manager.get(cache_key)
+    if subject is None:
+        subject = await subject_repository.get_or_raise(subject_id)
+        await cache_manager.set(cache_key, subject, ttl_seconds=settings.CACHE_TTL_SUBJECTS)
+
     if auth_ctx.is_admin:
         return subject
     if auth_ctx.is_basic_science_coordinator:
@@ -127,11 +199,27 @@ async def get_subject(
             )
         return subject
     if subject.get("department_id") is None:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied to First Year departmentless subject.",
+        if not auth_ctx.is_admin and not auth_ctx.is_basic_science_coordinator:
+            # Check if allotted to caller's department
+            allots = await allotment_repository.list_all(
+                filters={"subject_id": subject_id, "department_id": auth_ctx.department_id},
+                limit=1,
+            )
+            if not allots:
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Access denied to First Year departmentless subject.",
+                )
+        return subject
+
+    if subject.get("department_id") != auth_ctx.department_id:
+        # Check if allotted to caller's department
+        allots = await allotment_repository.list_all(
+            filters={"subject_id": subject_id, "department_id": auth_ctx.department_id},
+            limit=1,
         )
-    check_department_access(auth_ctx, subject.get("department_id"))
+        if not allots and subject.get("department_id") not in {"dept_math", "dept_humanities", "dept_basic_science"}:
+            check_department_access(auth_ctx, subject.get("department_id"))
     return subject
 
 
@@ -148,7 +236,10 @@ async def update_subject(
     if "department_id" in updates:
         _assert_subject_write_access(auth_ctx, updates["department_id"], {**existing, **updates})
 
-    return await subject_repository.update(subject_id, updates)
+    updated = await subject_repository.update(subject_id, updates)
+    target_dept = updates.get("department_id") or existing.get("department_id")
+    await cache_manager.invalidate_subjects(department_id=target_dept, subject_id=subject_id)
+    return updated
 
 
 @router.delete("/{subject_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -182,3 +273,4 @@ async def delete_subject(
         )
 
     await subject_repository.delete(subject_id)
+    await cache_manager.invalidate_subjects(department_id=existing.get("department_id"), subject_id=subject_id)

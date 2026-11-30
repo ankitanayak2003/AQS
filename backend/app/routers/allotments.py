@@ -5,6 +5,8 @@ from fastapi import APIRouter, Depends, Query, status, HTTPException
 from app.models.entities import Allotment
 from app.schemas.entities import AllotmentCreate, AllotmentUpdate
 from app.repositories import allotment_repository, subject_repository
+from app.core.config import settings
+from app.core.cache import cache_manager
 from app.core.dependencies import (
     require_coordinator_or_admin,
     require_faculty_or_above,
@@ -87,6 +89,7 @@ async def create_allotment(
     if payload.is_locked:
         dump_data["locked_by"] = auth_ctx.uid
     created = await allotment_repository.create(payload.id, dump_data)
+    await cache_manager.invalidate_allotments(department_id=effective_dept)
     realtime_broadcaster.broadcast("ALLOTMENT_UPDATED", created["id"], {"department_id": effective_dept})
     return created
 
@@ -113,6 +116,7 @@ async def upsert_allotment(
     if payload.is_locked:
         dump_data["locked_by"] = auth_ctx.uid
     saved = await allotment_repository.upsert_for_scope(dump_data, override_lock=auth_ctx.is_admin)
+    await cache_manager.invalidate_allotments(department_id=effective_dept)
     realtime_broadcaster.broadcast("ALLOTMENT_UPDATED", saved["id"], {"department_id": effective_dept})
     return saved
 
@@ -127,11 +131,11 @@ async def list_allotments(
     subject_id: Optional[str] = None,
     section: Optional[str] = None,
     is_locked: Optional[bool] = None,
-    limit: int = Query(default=100, ge=1, le=500),
+    limit: int = Query(default=1000, ge=1, le=2000),
     offset: int = Query(default=0, ge=0),
     auth_ctx: AuthContext = Depends(require_faculty_or_above),
 ):
-    """Lists course allotments with filters. Restricted to faculty and coordinators."""
+    """Lists course allotments with filters and Cache-Aside optimization."""
     filters = {}
     if auth_ctx.is_admin:
         if department_id:
@@ -163,6 +167,20 @@ async def list_allotments(
     if is_locked is not None:
         filters["is_locked"] = is_locked
 
+    cache_key = None
+    if offset == 0 and not faculty_id and not subject_id:
+        effective_dept = filters.get("department_id")
+        cache_key = cache_manager.key_allotments_list(
+            academic_year=academic_year,
+            department_id=effective_dept,
+            semester=semester,
+            section=section,
+            scope_role=auth_ctx.role.value,
+        )
+        cached = await cache_manager.get(cache_key)
+        if cached is not None:
+            return cached
+
     results = await allotment_repository.list_all(filters=filters, limit=limit, offset=offset)
     if auth_ctx.is_basic_science_coordinator and not department_id:
         filtered = []
@@ -179,6 +197,9 @@ async def list_allotments(
                     if is_basic_science_subject_doc(subject_cache[sid]):
                         filtered.append(a)
         results = filtered
+
+    if cache_key and results:
+        await cache_manager.set(cache_key, results, ttl_seconds=settings.CACHE_TTL_FACULTY)
     return results
 
 
@@ -224,6 +245,7 @@ async def update_allotment(
         payload.model_dump(exclude_unset=True),
         override_lock=auth_ctx.is_admin,
     )
+    await cache_manager.invalidate_allotments(department_id=existing.get("department_id"))
     realtime_broadcaster.broadcast("ALLOTMENT_UPDATED", allotment_id, {"department_id": existing.get("department_id")})
     return updated
 
@@ -242,6 +264,7 @@ async def delete_allotment(
         existing.get("subject_id"),
     )
     await allotment_repository.delete(allotment_id, override_lock=auth_ctx.is_admin)
+    await cache_manager.invalidate_allotments(department_id=existing.get("department_id"))
     realtime_broadcaster.broadcast("ALLOTMENT_UPDATED", allotment_id, {"department_id": existing.get("department_id")})
 
 
@@ -252,9 +275,11 @@ async def lock_allotment(
     auth_ctx: AuthContext = Depends(require_dean_or_admin),
 ):
     """Dean or Admin locks an institutional allotment to prevent coordinator modifications."""
-    return await allotment_repository.lock_allotment(
+    res = await allotment_repository.lock_allotment(
         allotment_id, locked_by=auth_ctx.uid, reason=reason
     )
+    await cache_manager.invalidate_allotments(department_id=None)
+    return res
 
 
 @router.post("/{allotment_id}/unlock", response_model=Allotment)
@@ -263,4 +288,6 @@ async def unlock_allotment(
     auth_ctx: AuthContext = Depends(require_dean_or_admin),
 ):
     """Dean or Admin unlocks an institutional allotment."""
-    return await allotment_repository.unlock_allotment(allotment_id)
+    res = await allotment_repository.unlock_allotment(allotment_id)
+    await cache_manager.invalidate_allotments(department_id=None)
+    return res

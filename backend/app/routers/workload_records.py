@@ -1,10 +1,12 @@
 """Faculty workload records tracking router with department-scoped authorization."""
 
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, HTTPException, status
 from app.models.entities import WorkloadRecord, SemesterType, UserRole
 from app.schemas.entities import WorkloadRecordCreate, WorkloadRecordUpdate
 from app.repositories import workload_record_repository
+from app.core.config import settings
+from app.core.cache import cache_manager
 from app.core.dependencies import (
     require_coordinator_or_admin,
     require_faculty_or_above,
@@ -26,13 +28,37 @@ async def create_workload_record(
     """
     check_department_access(auth_ctx, payload.department_id)
     created = await workload_record_repository.create(payload.id, payload.model_dump())
+    await cache_manager.invalidate_faculty(department_id=payload.department_id)
     return created
+
+
+@router.post("/recalculate", response_model=WorkloadRecord)
+async def recalculate_workload(
+    faculty_id: str = Query(..., description="ID of faculty member"),
+    academic_year: str = Query(default="2026-2027", description="Academic year"),
+    semester: int = Query(..., ge=1, le=8, description="Semester number (1-8)"),
+    auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
+):
+    """
+    Recalculates authoritative workload from actual timetable assignments and institutional duties.
+    """
+    from app.services.workload_service import workload_service
+    try:
+        record = await workload_service.recalculate_and_persist_faculty_workload(
+            faculty_id=faculty_id,
+            academic_year=academic_year,
+            semester=semester,
+        )
+        return WorkloadRecord(**record)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(e))
 
 
 @router.get("", response_model=List[WorkloadRecord], include_in_schema=False)
 @router.get("/", response_model=List[WorkloadRecord])
 async def list_workload_records(
     academic_year: Optional[str] = None,
+    semester: Optional[int] = Query(default=None, ge=1, le=8, description="Semester number (1-8)"),
     semester_type: Optional[SemesterType] = None,
     department_id: Optional[str] = None,
     faculty_id: Optional[str] = None,
@@ -42,9 +68,13 @@ async def list_workload_records(
     auth_ctx: AuthContext = Depends(require_faculty_or_above),
 ):
     """
-    Lists workload records with optional overload and semester filters.
+    Lists workload records with optional overload and semester filters with Cache-Aside optimization.
     Restricted to faculty and coordinators. Department-scoped for non-admins.
     """
+    actual_semester = getattr(semester, "default", semester) if not isinstance(semester, int) and semester is not None else semester
+    actual_limit = getattr(limit, "default", limit) if not isinstance(limit, int) else limit
+    actual_offset = getattr(offset, "default", offset) if not isinstance(offset, int) else offset
+
     filters = {}
     if not auth_ctx.is_admin:
         target_dept = department_id or auth_ctx.department_id
@@ -55,6 +85,8 @@ async def list_workload_records(
 
     if academic_year:
         filters["academic_year"] = academic_year
+    if actual_semester is not None:
+        filters["semester"] = actual_semester
     if semester_type:
         filters["semester_type"] = semester_type.value
     if faculty_id:
@@ -62,7 +94,18 @@ async def list_workload_records(
     if is_overloaded is not None:
         filters["is_overloaded"] = is_overloaded
 
-    return await workload_record_repository.list_all(filters=filters, limit=limit, offset=offset)
+    cache_key = None
+    if actual_offset == 0 and not faculty_id and is_overloaded is None:
+        effective_dept = filters.get("department_id")
+        cache_key = cache_manager.key_workload_list(department_id=effective_dept, academic_year=academic_year)
+        cached = await cache_manager.get(cache_key)
+        if cached is not None:
+            return cached
+
+    results = await workload_record_repository.list_all(filters=filters, limit=actual_limit, offset=actual_offset)
+    if cache_key and results:
+        await cache_manager.set(cache_key, results, ttl_seconds=settings.CACHE_TTL_WORKLOAD)
+    return results
 
 
 @router.get("/{record_id}", response_model=WorkloadRecord)
@@ -88,7 +131,9 @@ async def update_workload_record(
     updates = payload.model_dump(exclude_unset=True)
     if "department_id" in updates:
         check_department_access(auth_ctx, updates["department_id"])
-    return await workload_record_repository.update(record_id, updates)
+    updated = await workload_record_repository.update(record_id, updates)
+    await cache_manager.invalidate_faculty(department_id=existing.get("department_id"))
+    return updated
 
 
 @router.delete("/{record_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -100,4 +145,5 @@ async def delete_workload_record(
     existing = await workload_record_repository.get_or_raise(record_id)
     check_department_access(auth_ctx, existing.get("department_id"))
     await workload_record_repository.delete(record_id)
+    await cache_manager.invalidate_faculty(department_id=existing.get("department_id"))
 

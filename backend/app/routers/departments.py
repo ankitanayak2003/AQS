@@ -5,6 +5,8 @@ from fastapi import APIRouter, Depends, Query, status
 from app.models.entities import Department
 from app.schemas.entities import DepartmentCreate, DepartmentUpdate
 from app.repositories import department_repository
+from app.core.config import settings
+from app.core.cache import cache_manager
 from app.core.dependencies import (
     require_coordinator_or_admin,
     get_optional_user_context,
@@ -21,6 +23,7 @@ async def create_department(
 ):
     """Creates a new institutional department record."""
     created = await department_repository.create(payload.id, payload.model_dump())
+    await cache_manager.invalidate_departments()
     return created
 
 
@@ -33,13 +36,24 @@ async def list_departments(
     offset: int = Query(default=0, ge=0),
     auth_ctx: AuthContext = Depends(get_optional_user_context),
 ):
-    """Lists all institutional departments."""
+    """Lists all institutional departments with Cache-Aside optimization."""
+    cache_key = None
+    if offset == 0 and is_academic_program is None:
+        cache_key = cache_manager.key_departments(category)
+        cached = await cache_manager.get(cache_key)
+        if cached is not None:
+            return cached
+
     filters = {}
     if category:
         filters["category"] = category
     if is_academic_program is not None:
         filters["is_academic_program"] = is_academic_program
-    return await department_repository.list_all(filters=filters, limit=limit, offset=offset)
+
+    results = await department_repository.list_all(filters=filters, limit=limit, offset=offset)
+    if cache_key and results:
+        await cache_manager.set(cache_key, results, ttl_seconds=settings.CACHE_TTL_DEPARTMENTS)
+    return results
 
 
 @router.get("/{dept_id}", response_model=Department)
@@ -59,7 +73,9 @@ async def update_department(
 ):
     """Updates department details."""
     updates = payload.model_dump(exclude_unset=True)
-    return await department_repository.update(dept_id, updates)
+    updated = await department_repository.update(dept_id, updates)
+    await cache_manager.invalidate_departments()
+    return updated
 
 
 @router.delete("/{dept_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -69,3 +85,5 @@ async def delete_department(
 ):
     """Deletes a department record."""
     await department_repository.delete(dept_id)
+    await cache_manager.invalidate_departments()
+
