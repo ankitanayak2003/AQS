@@ -33,3 +33,8 @@ class AuthorizationError(Exception):
     """Raised when caller lacks required permissions."""
     def __init__(self, message: str = "Insufficient permissions for this operation."):
         super().__init__(message)
+
+
+class UnauthorizedScopeError(AuthorizationError):
+    """Raised when caller lacks authority over the requested constraint scope."""
+    pass

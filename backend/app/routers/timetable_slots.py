@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Query, status, HTTPException
 from app.models.entities import TimetableSlot, DayOfWeek, TimetableStatus
 from app.schemas.entities import TimetableSlotCreate, TimetableSlotUpdate
 from app.repositories import timetable_slot_repository, timetable_repository
+from app.services.workload_service import workload_service
 from app.core.dependencies import (
     require_coordinator_or_admin,
     get_optional_user_context,
@@ -13,6 +14,49 @@ from app.core.dependencies import (
 )
 
 router = APIRouter(prefix="/api/v1/timetable-slots", tags=["Timetable Slots"])
+
+
+async def validate_slot_room_clash(
+    room_id: Optional[str],
+    day: str,
+    period: int,
+    duration: int = 1,
+    exclude_slot_id: Optional[str] = None,
+):
+    """
+    Enforces the institutional room uniqueness constraint:
+    No two timetable slots across any department can use the same room at the same day and time period.
+    """
+    if not room_id:
+        return
+    clean_rid = str(room_id).strip()
+    target_periods = list(range(period, period + duration))
+    slots = await timetable_slot_repository.list_all(filters={"day": day}, limit=500)
+    for s in slots:
+        if exclude_slot_id and s.get("id") == exclude_slot_id:
+            continue
+        s_room = s.get("room_id") or s.get("lab_id") or ""
+        if not s_room:
+            continue
+        if (
+            s_room.lower() == clean_rid.lower()
+            or s_room.lower() == f"room_{clean_rid.lower()}"
+            or s_room.lower() == f"lab_{clean_rid.lower()}"
+            or clean_rid.lower() in s_room.lower()
+        ):
+            s_p = s.get("slot_number") or s.get("period", 1)
+            s_dur = s.get("duration_slots") or s.get("duration", 1)
+            s_periods = list(range(s_p, s_p + s_dur))
+            if set(target_periods).intersection(s_periods):
+                tt_id = s.get("timetable_id", "")
+                tt = await timetable_repository.get_by_id(tt_id) if tt_id else None
+                dept_name = tt.get("department_id", "Dept").replace("dept_", "").upper() if tt else "Section"
+                sem = tt.get("semester", "") if tt else ""
+                sec = tt.get("section", "") if tt else ""
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Room collision conflict: Room [{clean_rid}] is already booked for [{dept_name} Sem {sem} Sec {sec}] at this time ({day} Period {s_p}).",
+                )
 
 
 @router.post("/", response_model=TimetableSlot, status_code=status.HTTP_201_CREATED)
@@ -31,7 +75,33 @@ async def create_timetable_slot(
     parent_tt = await timetable_repository.get_or_raise(payload.timetable_id)
     check_department_access(auth_ctx, parent_tt.get("department_id"))
 
+    # Room clash check
+    effective_room = payload.room_id or payload.lab_id
+    if effective_room:
+        day_str = payload.day.value if hasattr(payload.day, "value") else str(payload.day)
+        period_val = getattr(payload, "slot_number", None) or getattr(payload, "period", 1)
+        dur_val = getattr(payload, "duration_slots", None) or getattr(payload, "duration", 1)
+        await validate_slot_room_clash(
+            room_id=effective_room,
+            day=day_str,
+            period=period_val,
+            duration=dur_val,
+        )
+
     created = await timetable_slot_repository.create(payload.id, payload.model_dump())
+
+    # Automatically trigger workload recalculation for scheduled faculty
+    if payload.faculty_id:
+        try:
+            await workload_service.recalculate_and_persist_faculty_workload(
+                faculty_id=payload.faculty_id,
+                academic_year=parent_tt.get("academic_year", "2026-2027"),
+                semester=parent_tt.get("semester"),
+                department_id=parent_tt.get("department_id"),
+            )
+        except Exception:
+            pass
+
     return created
 
 
@@ -107,7 +177,45 @@ async def update_timetable_slot(
     parent_tt = await timetable_repository.get_or_raise(existing["timetable_id"])
     check_department_access(auth_ctx, parent_tt.get("department_id"))
 
-    return await timetable_slot_repository.update(slot_id, payload.model_dump(exclude_unset=True))
+    # Room clash check
+    effective_room = payload.room_id if payload.room_id is not None else existing.get("room_id")
+    effective_lab = payload.lab_id if payload.lab_id is not None else existing.get("lab_id")
+    target_room = effective_room or effective_lab
+
+    if target_room:
+        day_val = payload.day.value if payload.day and hasattr(payload.day, "value") else (payload.day or existing.get("day"))
+        day_str = day_val.value if hasattr(day_val, "value") else str(day_val)
+        period_val = getattr(payload, "slot_number", None) or getattr(payload, "period", None)
+        if period_val is None:
+            period_val = existing.get("slot_number") or existing.get("period", 1)
+        duration_val = getattr(payload, "duration_slots", None) or getattr(payload, "duration", None)
+        if duration_val is None:
+            duration_val = existing.get("duration_slots") or existing.get("duration", 1)
+
+        await validate_slot_room_clash(
+            room_id=target_room,
+            day=day_str,
+            period=period_val,
+            duration=duration_val,
+            exclude_slot_id=slot_id,
+        )
+
+    updated = await timetable_slot_repository.update(slot_id, payload.model_dump(exclude_unset=True))
+
+    # Recalculate workload for affected faculty
+    affected_faculty = {existing.get("faculty_id"), getattr(payload, "faculty_id", None)} - {None}
+    for f_id in affected_faculty:
+        try:
+            await workload_service.recalculate_and_persist_faculty_workload(
+                faculty_id=f_id,
+                academic_year=parent_tt.get("academic_year", "2026-2027"),
+                semester=parent_tt.get("semester"),
+                department_id=parent_tt.get("department_id"),
+            )
+        except Exception:
+            pass
+
+    return updated
 
 
 @router.delete("/{slot_id}", status_code=status.HTTP_204_NO_CONTENT)
@@ -121,3 +229,15 @@ async def delete_timetable_slot(
     check_department_access(auth_ctx, parent_tt.get("department_id"))
 
     await timetable_slot_repository.delete(slot_id)
+
+    # Recalculate workload when slot removed
+    if existing.get("faculty_id"):
+        try:
+            await workload_service.recalculate_and_persist_faculty_workload(
+                faculty_id=existing["faculty_id"],
+                academic_year=parent_tt.get("academic_year", "2026-2027"),
+                semester=parent_tt.get("semester"),
+                department_id=parent_tt.get("department_id"),
+            )
+        except Exception:
+            pass

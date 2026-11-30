@@ -4,7 +4,7 @@ Provides atomic document creation, query-level pagination, aggregation counting,
 and field protection.
 """
 
-from typing import List, Dict, Any, Optional
+from typing import List, Dict, Any, Optional, Tuple
 from datetime import datetime, timezone
 import logging
 from app.core.firebase import firebase_manager
@@ -144,9 +144,12 @@ class BaseFirestoreRepository:
         filters: Optional[Dict[str, Any]] = None,
         limit: int = 100,
         offset: int = 0,
+        order_by: Optional[List[Tuple[str, str]]] = None,
+        start_after: Optional[Any] = None,
     ) -> List[Dict[str, Any]]:
         """
-        Queries documents with optional equality filters and query-level pagination.
+        Queries documents with optional equality filters, multi-field ordering,
+        cursor-based start_after, and query-level pagination.
         """
         query = self._get_collection_ref()
 
@@ -154,6 +157,17 @@ class BaseFirestoreRepository:
             for field, val in filters.items():
                 if val is not None:
                     query = query.where(field, "==", val)
+
+        # Apply multi-field server-side ordering where supported
+        if order_by and hasattr(query, "order_by"):
+            from firebase_admin import firestore
+            for field, direction in order_by:
+                dir_val = getattr(firestore.Query, direction.upper(), firestore.Query.ASCENDING) if hasattr(firestore, "Query") else direction
+                query = query.order_by(field, direction=dir_val)
+
+        # Apply cursor-based pagination where supported
+        if start_after is not None and hasattr(query, "start_after"):
+            query = query.start_after(start_after)
 
         # Ensure limit and offset are integers (e.g. if Query object passed when invoked directly)
         actual_limit = getattr(limit, "default", limit) if not isinstance(limit, int) else limit

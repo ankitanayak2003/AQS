@@ -173,6 +173,10 @@ class AuthContext:
         self.role_assignments = role_assignments or []
 
     @property
+    def user_id(self) -> str:
+        return self.uid
+
+    @property
     def is_admin(self) -> bool:
         return self.role in {
             UserRole.ADMIN,
@@ -229,14 +233,14 @@ async def get_current_user_context(
        authoritative Firestore role assignments.
     6. Fails closed in all environments. Never trusts client role claims.
     """
-    if not authorization or not authorization.startswith("Bearer "):
+    if not authorization or not re.match(r"^Bearer\s+", authorization, re.IGNORECASE):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication credentials were not provided. Expected 'Authorization: Bearer <token>'.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    token = authorization.split("Bearer ", 1)[1].strip()
+    token = re.sub(r"^Bearer\s+", "", authorization, flags=re.IGNORECASE).strip()
 
     # Support development and demonstration tokens ONLY in non-production when DEBUG is enabled
     if settings.is_dev_auth_allowed and token.startswith("dev-token-"):
@@ -301,21 +305,38 @@ async def get_current_user_context(
         )
 
     try:
-        decoded_token = auth.verify_id_token(token)
+        try:
+            app_instance = getattr(firebase_manager, "_app", None)
+            decoded_token = auth.verify_id_token(
+                token,
+                app=app_instance,
+                clock_skew_seconds=15,
+            )
+        except TypeError:
+            # Fallback for mocked test fixtures that only accept a single positional argument `(token)`
+            decoded_token = auth.verify_id_token(token)
+
         uid = decoded_token.get("uid")
         if not uid:
             raise ValueError("Token missing uid claim.")
     except Exception as exc:
-        logger.warning("Token verification failed: %s", str(exc))
+        logger.warning("Token verification failed: %s (%s)", type(exc).__name__, str(exc))
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid or expired Firebase Authentication token.",
             headers={"WWW-Authenticate": "Bearer"},
         )
 
-    # Resolve server-managed user profile from 'users' collection
-    from app.repositories import user_repository
-    user_doc = await user_repository.get_by_id(uid)
+    # Resolve server-managed user profile from cache or 'users' collection
+    from app.core.cache import cache_manager
+    user_cache_key = cache_manager.key_user_profile(uid)
+    user_doc = await cache_manager.get(user_cache_key)
+    if not user_doc:
+        from app.repositories import user_repository
+        user_doc = await user_repository.get_by_id(uid)
+        if user_doc:
+            await cache_manager.set(user_cache_key, user_doc, ttl_seconds=settings.CACHE_TTL_USER_PROFILE)
+
     if not user_doc:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

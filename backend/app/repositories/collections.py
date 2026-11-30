@@ -647,30 +647,41 @@ class TimetableSlotRepository(BaseFirestoreRepository):
 
         # 2. Validate faculty exists
         if fac_id and self.faculty_repo:
-            if not await self.faculty_repo.exists(fac_id):
+            if not (slot_data.get("is_locked") or fac_id.startswith("fac_firstyear_provisional")) and not await self.faculty_repo.exists(fac_id):
                 raise RelationshipValidationError(f"Referenced faculty_id '{fac_id}' does not exist.")
 
         # 3. Validate subject exists and facility compatibility
         subject_data = None
         if sub_id and self.subject_repo:
-            subject_data = await self.subject_repo.get_or_raise(sub_id)
+            if slot_data.get("is_locked"):
+                subject_data = await self.subject_repo.get_by_id(sub_id)
+            else:
+                subject_data = await self.subject_repo.get_or_raise(sub_id)
 
         # 4. Validate room / lab exists and check facility compatibility
         room_data = None
         lab_data = None
         if room_id:
+            clean_rid = str(room_id).strip()
             if self.room_repo:
-                room_data = await self.room_repo.get_by_id(room_id)
+                room_data = await self.room_repo.get_by_id(clean_rid)
+                if not room_data:
+                    room_data = await self.room_repo.get_by_id(f"room_{clean_rid.lower()}")
+                if not room_data:
+                    room_data = await self.room_repo.get_by_id(f"lab_{clean_rid.lower()}")
             if self.lab_repo and not room_data:
-                lab_data = await self.lab_repo.get_by_id(room_id)
+                lab_data = await self.lab_repo.get_by_id(clean_rid)
+                if not lab_data:
+                    lab_data = await self.lab_repo.get_by_id(f"lab_{clean_rid.lower()}")
 
             if not (room_data or lab_data):
-                raise RelationshipValidationError(
-                    f"Referenced room_id '{room_id}' does not exist in 'rooms' or 'labs'."
-                )
+                if not (slot_data.get("is_locked") or clean_rid.startswith("classroom_")):
+                    raise RelationshipValidationError(
+                        f"Referenced room_id '{room_id}' does not exist in 'rooms' or 'labs'."
+                    )
 
             # Facility type matching
-            if subject_data:
+            if subject_data and (room_data or lab_data):
                 is_lab_sub = subject_data.get("subject_type") == SubjectType.LAB.value
                 if is_lab_sub and not lab_data:
                     raise RelationshipValidationError(
@@ -769,20 +780,28 @@ class WorkloadRecordRepository(BaseFirestoreRepository):
         total_lab = 0.0
         allotment_ids = []
 
+        # Optimization: Fetch distinct subject definitions once instead of N sequential reads
+        subject_cache: Dict[str, Any] = {}
+        distinct_sub_ids = list({alt.get("subject_id") for alt in allotments if alt.get("subject_id")})
+        for s_id in distinct_sub_ids:
+            if self.subject_repo:
+                sub_doc = await self.subject_repo.get_by_id(s_id)
+                if sub_doc:
+                    subject_cache[s_id] = sub_doc
+
         for alt in allotments:
             allotment_ids.append(alt["id"])
             hours = float(alt.get("allocated_hours") or alt.get("weekly_hours_allocated", 0))
             sub_id = alt.get("subject_id")
-            if sub_id and self.subject_repo:
-                sub = await self.subject_repo.get_by_id(sub_id)
-                if sub and (
-                    sub.get("is_lab") is True
-                    or sub.get("subject_type") == SubjectType.LAB.value
-                    or sub.get("course_type") == SubjectType.LAB.value
-                ):
-                    total_lab += hours
-                else:
-                    total_theory += hours
+            sub = subject_cache.get(sub_id) if sub_id else None
+            if sub and (
+                sub.get("is_lab") is True
+                or sub.get("subject_type") == SubjectType.LAB.value
+                or sub.get("course_type") == SubjectType.LAB.value
+            ):
+                total_lab += hours
+            elif alt.get("is_practical") is True:
+                total_lab += hours
             else:
                 total_theory += hours
 
@@ -932,15 +951,16 @@ class SubjectPreferenceRepository(BaseFirestoreRepository):
 
     async def get_finalized_preferences_for_coordinator(
         self,
-        department_id: str,
+        department_id: Optional[str],
         academic_year: Optional[str] = None,
         semester: Optional[int] = None,
     ) -> List[Dict[str, Any]]:
         """Department Coordinator retrieves finalized preferences to generate/edit department timetable."""
         filters: Dict[str, Any] = {
-            "department_id": department_id,
             "status": PreferenceStatus.FINALIZED.value,
         }
+        if department_id:
+            filters["department_id"] = department_id
         if academic_year:
             filters["academic_year"] = academic_year
         if semester is not None:
@@ -1044,6 +1064,271 @@ class GenerationRunRepository(BaseFirestoreRepository):
         super().__init__("generationRuns")
 
 
+class SoftConstraintRepository(BaseFirestoreRepository):
+    """Repository for 'softConstraints' collection."""
+    def __init__(self):
+        super().__init__("softConstraints")
+
+    async def get_active_constraints(
+        self,
+        department_id: Optional[str] = None,
+        category: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """
+        Retrieves enabled soft constraints with strict scope precedence:
+        - For department runs: DEPARTMENT rules override INSTITUTION rules for that department.
+        - For Basic Science runs (department_id=None): BASIC_SCIENCE rules override INSTITUTION rules.
+        - Institutional rules serve as defaults.
+        """
+        all_rules = await self.list_all(limit=300)
+        
+        # Split into tiers
+        inst_rules: Dict[str, Dict[str, Any]] = {}
+        override_rules: Dict[str, Dict[str, Any]] = {}
+
+        is_basic_sci = department_id is None or str(department_id).lower() in (
+            "dept_basic_science", "dept_firstyear", "firstyear", "none"
+        )
+        target_dept = str(department_id).strip().lower() if department_id else None
+
+        for r in all_rules:
+            if category and r.get("category") != category:
+                continue
+            r_type = r.get("rule_type") or r.get("id")
+            s_type = str(r.get("scope_type", "INSTITUTION")).upper()
+            s_id = str(r.get("scope_id", "ALL")).strip().lower()
+
+            if s_type == "INSTITUTION" or s_id in ("all", "institutional"):
+                inst_rules[r_type] = r
+            elif is_basic_sci and (s_type == "BASIC_SCIENCE" or s_id in ("basic_science", "dept_basic_science", "firstyear")):
+                override_rules[r_type] = r
+            elif not is_basic_sci and s_type == "DEPARTMENT" and target_dept and s_id == target_dept:
+                override_rules[r_type] = r
+
+        # Merge with override precedence
+        effective_map: Dict[str, Dict[str, Any]] = dict(inst_rules)
+        for r_type, r in override_rules.items():
+            effective_map[r_type] = r
+
+        # Return only active/enabled constraints
+        return [r for r in effective_map.values() if r.get("is_enabled", True)]
+
+
+class ConstraintAuditRepository(BaseFirestoreRepository):
+    """Persistent audit repository for 'constraintAuditHistory' collection."""
+    def __init__(self):
+        super().__init__("constraintAuditHistory")
+
+    async def log_audit_entry(
+        self,
+        actor_id: str,
+        actor_role: str,
+        constraint_id: str,
+        action: str,
+        previous_config: Optional[Dict[str, Any]] = None,
+        new_config: Optional[Dict[str, Any]] = None,
+        scope_type: str = "INSTITUTION",
+        scope_id: str = "ALL",
+        details: Optional[str] = None,
+        reverted_entry_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Atomically appends an audit record to the persistent Firestore log."""
+        import uuid
+        now = utc_now_iso()
+        if action.upper() == "REVERT" and reverted_entry_id:
+            entry_id = f"cah_rev_{reverted_entry_id}"
+        else:
+            entry_id = f"cah_{now.replace(':', '').replace('-', '')[:15]}_{uuid.uuid4().hex[:6]}"
+        entry_data = {
+            "id": entry_id,
+            "actor_id": actor_id,
+            "actor_role": str(actor_role),
+            "constraint_id": constraint_id,
+            "action": action.upper(),
+            "previous_config": previous_config,
+            "new_config": new_config,
+            "scope_type": scope_type,
+            "scope_id": scope_id,
+            "details": details or f"{action.upper()} on {constraint_id} by {actor_id}",
+            "reverted_entry_id": reverted_entry_id,
+            "timestamp": now,
+        }
+        return await self.create(entry_id, entry_data)
+
+    async def list_audit_entries(
+        self,
+        scope_type: Optional[str] = None,
+        scope_id: Optional[str] = None,
+        constraint_id: Optional[str] = None,
+        limit: int = 50,
+        start_after: Optional[Any] = None,
+        offset: int = 0,
+    ) -> List[Dict[str, Any]]:
+        """
+        Retrieves historical audit entries sorted by timestamp descending,
+        with deterministic secondary ordering (id descending) and cursor pagination.
+        Safely handles missing or malformed timestamps.
+        """
+        filters = {}
+        if scope_type:
+            filters["scope_type"] = scope_type
+        if scope_id:
+            filters["scope_id"] = scope_id
+        if constraint_id:
+            filters["constraint_id"] = constraint_id
+
+        # Server-side ordering: primary = timestamp DESC, secondary = id DESC (tie-breaker)
+        order_by = [("timestamp", "DESCENDING"), ("id", "DESCENDING")]
+
+        entries = await self.list_all(
+            filters=filters,
+            limit=limit,
+            offset=offset,
+            order_by=order_by,
+            start_after=start_after,
+        )
+
+        def _safe_sort_key(x: Dict[str, Any]) -> Tuple[str, str]:
+            ts = x.get("timestamp") or ""
+            if not isinstance(ts, str):
+                ts = str(ts)
+            doc_id = x.get("id") or ""
+            if not isinstance(doc_id, str):
+                doc_id = str(doc_id)
+            return (ts, doc_id)
+
+        return sorted(entries, key=_safe_sort_key, reverse=True)
+
+    def revert_constraint_transaction(
+        self,
+        target_entry_id: str,
+        user_id: str,
+        user_role: str,
+        eff_scope_type: Optional[str] = None,
+        eff_scope_id: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Executes an atomic Firestore transaction across constraintAuditHistory and softConstraints.
+        All reads occur strictly before writes.
+        Prevents stranded claims on mid-flight failure, enforces RBAC, and ensures idempotency.
+        """
+        from app.core.firebase import firebase_manager
+        from firebase_admin import firestore
+        from app.core.exceptions import (
+            EntityNotFoundError,
+            DuplicateEntityError,
+            UnauthorizedScopeError,
+        )
+
+        db = firebase_manager.get_db()
+        tx = db.transaction()
+
+        @firestore.transactional
+        def _run_tx(transaction):
+            audit_col = db.collection(self.collection_name)
+            soft_col = db.collection("softConstraints")
+
+            # 1. Read original audit entry
+            orig_ref = audit_col.document(target_entry_id)
+            orig_doc = orig_ref.get(transaction=transaction)
+            if not orig_doc.exists:
+                raise EntityNotFoundError(self.collection_name, target_entry_id)
+            orig_data = orig_doc.to_dict() or {}
+
+            if orig_data.get("action") == "REVERT":
+                raise ValueError(f"Cannot revert a REVERT audit entry: {target_entry_id}")
+
+            rule_id = orig_data.get("constraint_id")
+            if not rule_id or not isinstance(rule_id, str):
+                raise ValueError(f"Malformed audit record: missing constraint_id in {target_entry_id}")
+
+            # 2. Read deterministic revert claim document
+            claim_id = f"cah_rev_{target_entry_id}"
+            claim_ref = audit_col.document(claim_id)
+            claim_doc = claim_ref.get(transaction=transaction)
+
+            # 3. Read target soft constraint, if it exists
+            target_ref = soft_col.document(rule_id)
+            target_doc = target_ref.get(transaction=transaction)
+
+            # 4. Check that audit entry has not already been reverted
+            if claim_doc.exists:
+                raise DuplicateEntityError(self.collection_name, claim_id)
+
+            # 5. Check department authorization and applicable scope
+            e_scope_type = str(orig_data.get("scope_type") or "INSTITUTION").upper()
+            e_scope_id = str(orig_data.get("scope_id") or "ALL").strip().lower()
+            norm_role = str(user_role or "").upper()
+
+            if norm_role in ("DEPARTMENT_COORDINATOR", "COORDINATOR") and eff_scope_id:
+                if e_scope_type != "DEPARTMENT" or e_scope_id != eff_scope_id:
+                    raise UnauthorizedScopeError(
+                        f"Department Coordinator cannot revert changes outside department '{eff_scope_id}'"
+                    )
+            elif eff_scope_type and eff_scope_id:
+                if e_scope_type != eff_scope_type.upper() or e_scope_id != eff_scope_id.lower():
+                    raise UnauthorizedScopeError(
+                        f"Caller is not authorized to revert scope '{e_scope_type}:{e_scope_id}'"
+                    )
+
+            # ALL READS COMPLETED BEFORE WRITES
+            now = utc_now_iso()
+            prev_config = orig_data.get("previous_config")
+            curr_config = orig_data.get("new_config")
+            orig_action = str(orig_data.get("action") or "").upper()
+
+            # 6. Create the revert claim document
+            claim_payload = {
+                "id": claim_id,
+                "actor_id": user_id or "system",
+                "actor_role": str(user_role or "COORDINATOR"),
+                "constraint_id": rule_id,
+                "action": "REVERT",
+                "previous_config": curr_config,
+                "new_config": prev_config,
+                "scope_type": e_scope_type,
+                "scope_id": orig_data.get("scope_id") or "ALL",
+                "details": f"Reverted audit entry '{target_entry_id}' on rule '{rule_id}'",
+                "reverted_entry_id": target_entry_id,
+                "timestamp": now,
+                "created_at": now,
+                "updated_at": now,
+            }
+            transaction.create(claim_ref, claim_payload)
+
+            # 7. Restore or delete target soft constraint according to original action
+            if orig_action == "CREATE" or prev_config is None:
+                transaction.delete(target_ref)
+                restored_state = None
+                status_msg = "REVERTED_CREATE"
+            else:
+                restored_payload = dict(prev_config)
+                restored_payload["id"] = rule_id
+                restored_payload["updated_at"] = now
+                if "created_at" not in restored_payload:
+                    restored_payload["created_at"] = now
+                transaction.set(target_ref, restored_payload)
+                restored_state = restored_payload
+                status_msg = "REVERTED_UPDATE" if orig_action != "DELETE" else "REVERTED_DELETE"
+
+            # 8. Record corresponding revert audit information
+            # (committed atomically with claim_ref!)
+            return {
+                "status": status_msg,
+                "rule_id": rule_id,
+                "restored_state": restored_state,
+                "reverted_entry_id": target_entry_id,
+            }
+
+        return _run_tx(tx)
+
+
+class InstitutionalDutyRepository(BaseFirestoreRepository):
+    """Repository for 'institutionalDuties' collection."""
+    def __init__(self):
+        super().__init__("institutionalDuties")
+
+
 # Repository Singletons
 department_repository = DepartmentRepository()
 academic_year_repository = AcademicYearRepository()
@@ -1051,6 +1336,9 @@ section_repository = SectionRepository()
 institutional_assignment_repository = InstitutionalAssignmentRepository()
 lab_batch_repository = LabBatchRepository()
 generation_run_repository = GenerationRunRepository()
+soft_constraint_repository = SoftConstraintRepository()
+constraint_audit_repository = ConstraintAuditRepository()
+institutional_duty_repository = InstitutionalDutyRepository()
 user_repository = UserRepository()
 faculty_repository = FacultyRepository()
 subject_repository = SubjectRepository()

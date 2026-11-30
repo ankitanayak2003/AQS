@@ -4,6 +4,7 @@ Provides separate Create, Update, and Response definitions.
 """
 
 from typing import List, Optional, Any, Dict
+import math
 from pydantic import BaseModel, Field, model_validator, field_validator
 from app.models.entities import (
     UserRole,
@@ -226,12 +227,16 @@ class SubjectUpdate(BaseModel):
 # =====================================================================
 
 class RoomCreate(BaseModel):
-    id: str = Field(min_length=2, max_length=50, description="e.g. room_ab04")
-    name: str = Field(min_length=1, max_length=50)
+    id: Optional[str] = Field(default=None, min_length=2, max_length=100, description="e.g. room_ab04, lab_f101")
+    name: str = Field(min_length=1, max_length=100)
+    room_number: Optional[str] = None
     room_type: RoomType = RoomType.CLASSROOM
-    capacity: int = Field(default=60, ge=10, le=300)
+    ownership_type: str = "DEPARTMENT"  # DEPARTMENT, SHARED, INSTITUTIONAL
+    shared_departments: List[str] = Field(default_factory=list)
+    capacity: int = Field(default=60, ge=5, le=500)
     building_or_block: Optional[str] = None
     department_id: Optional[str] = None
+    is_active: bool = True
     is_available: bool = True
     availability_status: str = "AVAILABLE"
     is_external: bool = False
@@ -243,14 +248,19 @@ class RoomCreate(BaseModel):
     verification_status: Optional[VerificationStatus] = VerificationStatus.VERIFIED
     last_verified_at: Optional[str] = None
     verification_notes: Optional[str] = None
+    created_by: Optional[str] = None
 
 
 class RoomUpdate(BaseModel):
-    name: Optional[str] = Field(default=None, min_length=1, max_length=50)
+    name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    room_number: Optional[str] = None
     room_type: Optional[RoomType] = None
-    capacity: Optional[int] = Field(default=None, ge=10, le=300)
+    ownership_type: Optional[str] = None
+    shared_departments: Optional[List[str]] = None
+    capacity: Optional[int] = Field(default=None, ge=5, le=500)
     building_or_block: Optional[str] = None
     department_id: Optional[str] = None
+    is_active: Optional[bool] = None
     is_available: Optional[bool] = None
     availability_status: Optional[str] = None
     is_external: Optional[bool] = None
@@ -262,6 +272,7 @@ class RoomUpdate(BaseModel):
     verification_status: Optional[VerificationStatus] = None
     last_verified_at: Optional[str] = None
     verification_notes: Optional[str] = None
+    updated_by: Optional[str] = None
 
 
 # =====================================================================
@@ -527,6 +538,8 @@ class TimetableSlotCreate(BaseModel):
 class TimetableSlotUpdate(BaseModel):
     day: Optional[DayOfWeek] = None
     slot_number: Optional[int] = Field(default=None, ge=1, le=8)
+    period: Optional[int] = Field(default=None, ge=1, le=8)
+    duration: Optional[int] = Field(default=None, ge=1, le=4)
     start_time: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
     end_time: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
     subject_id: Optional[str] = None
@@ -548,8 +561,9 @@ class TimetableSlotUpdate(BaseModel):
 # =====================================================================
 
 class WorkloadRecordCreate(BaseModel):
-    id: str = Field(min_length=3, max_length=100, description="e.g. wl_2026_odd_fac01")
+    id: str = Field(min_length=3, max_length=100, description="e.g. wl_2026_2027_odd_sem3_fac01")
     academic_year: str = Field(pattern=r"^\d{4}-\d{4}$")
+    semester: Optional[int] = Field(default=None, ge=1, le=8, description="Semester number (1-8)")
     semester_type: SemesterType = SemesterType.ODD
     faculty_id: str
     department_id: str
@@ -558,15 +572,29 @@ class WorkloadRecordCreate(BaseModel):
     total_hours: Optional[float] = Field(default=0.0, ge=0.0)
     max_allowed_hours: Optional[int] = Field(default=16, ge=4, le=40)
     is_overloaded: bool = False
+    teaching_workload: Optional[float] = Field(default=0.0, ge=0.0)
+    institutional_duty_workload: Optional[float] = Field(default=0.0, ge=0.0)
+    total_recognized_workload: Optional[float] = Field(default=0.0, ge=0.0)
+    timetable_occupied_periods: Optional[int] = Field(default=0, ge=0)
+    target_teaching_workload: Optional[float] = Field(default=16.0, ge=0.0)
+    duty_details: List[Dict[str, Any]] = Field(default_factory=list)
     allotment_ids: List[str] = Field(default_factory=list)
 
 
 class WorkloadRecordUpdate(BaseModel):
+    semester: Optional[int] = Field(default=None, ge=1, le=8)
+    semester_type: Optional[SemesterType] = None
     total_theory_hours: Optional[float] = Field(default=None, ge=0.0)
     total_lab_hours: Optional[float] = Field(default=None, ge=0.0)
     total_hours: Optional[float] = Field(default=None, ge=0.0)
     max_allowed_hours: Optional[int] = Field(default=None, ge=4, le=40)
     is_overloaded: Optional[bool] = None
+    teaching_workload: Optional[float] = Field(default=None, ge=0.0)
+    institutional_duty_workload: Optional[float] = Field(default=None, ge=0.0)
+    total_recognized_workload: Optional[float] = Field(default=None, ge=0.0)
+    timetable_occupied_periods: Optional[int] = Field(default=None, ge=0)
+    target_teaching_workload: Optional[float] = Field(default=None, ge=0.0)
+    duty_details: Optional[List[Dict[str, Any]]] = None
     allotment_ids: Optional[List[str]] = None
 
 
@@ -634,14 +662,13 @@ class TimetableGenerationRequest(BaseModel):
     section: str = Field(min_length=1, max_length=5)
     student_count: int = Field(default=60, ge=10, le=120)
     batch_count: int = Field(default=2, ge=1, le=4)
-    days: List[DayOfWeek] = Field(
-        default=[
-            DayOfWeek.MONDAY,
-            DayOfWeek.TUESDAY,
-            DayOfWeek.WEDNESDAY,
-            DayOfWeek.THURSDAY,
-            DayOfWeek.FRIDAY,
-        ]
+    days: Optional[List[DayOfWeek]] = Field(
+        default=None,
+        description="Optional working days list. If omitted, resolved from the academic year configuration or defaults to Monday-Friday.",
+    )
+    working_days_count: Optional[int] = Field(
+        default=None,
+        description="Optional explicit working days count (e.g. 5 or 6). If omitted, resolved from academic year.",
     )
     periods_per_day: int = Field(default=7, ge=5, le=8)
     lunch_period: int = Field(default=5, ge=4, le=6)
@@ -766,3 +793,118 @@ class GenerationRunCreate(BaseModel):
     generated_slots_count: int = 0
     timetable_id: Optional[str] = None
     created_by: Optional[str] = None
+
+
+# =====================================================================
+# 16. Soft Constraint Schemas
+# =====================================================================
+
+class SoftConstraintCreate(BaseModel):
+    id: Optional[str] = None
+    name: str = Field(min_length=1, max_length=150)
+    description: Optional[str] = ""
+    category: str = "FACULTY_PREFERENCE"
+    rule_type: str
+    is_enabled: bool = True
+    priority: int = Field(default=2, ge=1, le=5)
+    weight: float = Field(default=10.0, ge=0.0, le=100.0, description="Objective weight (0.0 to 100.0)")
+    scope_type: str = "INSTITUTION"
+    scope_id: Optional[str] = "ALL"
+    parameters: Dict[str, Any] = Field(default_factory=dict)
+    source: str = "manual"
+
+    @field_validator("weight")
+    def validate_weight(cls, v: float) -> float:
+        if v is not None:
+            if math.isnan(v) or math.isinf(v):
+                raise ValueError("Constraint weight must be finite and cannot be NaN or infinity.")
+            if v < 0.0 or v > 100.0:
+                raise ValueError(f"Constraint weight must be between 0.0 and 100.0 (got {v}).")
+        return v
+
+
+class SoftConstraintUpdate(BaseModel):
+    name: Optional[str] = None
+    description: Optional[str] = None
+    category: Optional[str] = None
+    is_enabled: Optional[bool] = None
+    priority: Optional[int] = Field(default=None, ge=1, le=5)
+    weight: Optional[float] = Field(default=None, ge=0.0, le=100.0, description="Objective weight (0.0 to 100.0)")
+    scope_type: Optional[str] = None
+    scope_id: Optional[str] = None
+    parameters: Optional[Dict[str, Any]] = None
+
+    @field_validator("weight")
+    def validate_weight(cls, v: Optional[float]) -> Optional[float]:
+        if v is not None:
+            if math.isnan(v) or math.isinf(v):
+                raise ValueError("Constraint weight must be finite and cannot be NaN or infinity.")
+            if v < 0.0 or v > 100.0:
+                raise ValueError(f"Constraint weight must be between 0.0 and 100.0 (got {v}).")
+        return v
+
+
+class ConstraintPreviewRequest(BaseModel):
+    instruction: str = Field(min_length=3, max_length=500, description="Plain English constraint prompt")
+    department_id: Optional[str] = None
+
+
+class ConstraintPreviewResponse(BaseModel):
+    operation: str = Field(description="ADD, REMOVE, ENABLE, DISABLE, UPDATE_WEIGHT, CHANGE_SCOPE, QUERY, UNSUPPORTED, REJECTED")
+    target_rule_type: str
+    rule_name: str
+    category: str
+    scope_type: str
+    scope_id: str
+    weight: float
+    priority: int
+    parameters: Dict[str, Any]
+    explanation: str
+    is_safe: bool = True
+    safety_message: Optional[str] = None
+    confidence_score: float = 1.0
+    intent: Optional[str] = None
+    constraint_id: Optional[str] = None
+    current_weight: Optional[float] = None
+    requested_weight: Optional[float] = None
+    requires_confirmation: bool = True
+    requires_clarification: bool = False
+    is_supported: bool = True
+    rejection_reason: Optional[str] = None
+
+
+class ConstraintApplyRequest(BaseModel):
+    operation: str
+    target_rule_type: str
+    rule_name: str
+    category: str
+    scope_type: str
+    scope_id: str
+    weight: float
+    priority: int
+    parameters: Dict[str, Any] = Field(default_factory=dict)
+    source_instruction: Optional[str] = None
+
+
+class InstitutionalDutyCreate(BaseModel):
+    id: Optional[str] = None
+    faculty_id: str
+    faculty_name: Optional[str] = None
+    role_name: str
+    department_id: Optional[str] = None
+    academic_year: str
+    duty_hours_per_week: float = Field(default=3.0, ge=0.0)
+    teaching_reduction_hours: float = Field(default=3.0, ge=0.0)
+    blocked_periods: List[Dict[str, Any]] = Field(default_factory=list)
+    is_active: bool = True
+    notes: Optional[str] = None
+
+
+class InstitutionalDutyUpdate(BaseModel):
+    role_name: Optional[str] = None
+    duty_hours_per_week: Optional[float] = Field(default=None, ge=0.0)
+    teaching_reduction_hours: Optional[float] = Field(default=None, ge=0.0)
+    blocked_periods: Optional[List[Dict[str, Any]]] = None
+    is_active: Optional[bool] = None
+    notes: Optional[str] = None
+

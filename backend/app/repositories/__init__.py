@@ -19,6 +19,9 @@ from app.repositories.collections import (
     workload_record_repository,
     subject_preference_repository,
     fixed_classroom_repository,
+    soft_constraint_repository,
+    constraint_audit_repository,
+    institutional_duty_repository,
     DepartmentRepository,
     AcademicYearRepository,
     SectionRepository,
@@ -36,6 +39,9 @@ from app.repositories.collections import (
     TimetableSlotRepository,
     WorkloadRecordRepository,
     SubjectPreferenceRepository,
+    SoftConstraintRepository,
+    ConstraintAuditRepository,
+    InstitutionalDutyRepository,
 )
 
 __all__ = [
@@ -46,6 +52,9 @@ __all__ = [
     "institutional_assignment_repository",
     "lab_batch_repository",
     "generation_run_repository",
+    "soft_constraint_repository",
+    "constraint_audit_repository",
+    "institutional_duty_repository",
     "user_repository",
     "faculty_repository",
     "subject_repository",
@@ -74,4 +83,7 @@ __all__ = [
     "TimetableSlotRepository",
     "WorkloadRecordRepository",
     "SubjectPreferenceRepository",
+    "SoftConstraintRepository",
+    "ConstraintAuditRepository",
+    "InstitutionalDutyRepository",
 ]

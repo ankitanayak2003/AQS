@@ -52,6 +52,16 @@ async def get_system_info():
 
 
 @router.get(
+    "/cache-stats",
+    summary="Get Cache Telemetry and Statistics",
+    description="Returns Redis connection status, active backend, hit/miss counts, and hit ratio.",
+)
+async def get_cache_stats() -> Dict[str, Any]:
+    from app.core.cache import cache_manager
+    return cache_manager.get_telemetry()
+
+
+@router.get(
     "/excel-inspect",
     summary="Inspect Excel Data Files",
     description="Checks the availability and sizes of faculty.xlsx, rooms_lab.xlsx, and subjects.xlsx.",

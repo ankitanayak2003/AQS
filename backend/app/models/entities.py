@@ -62,6 +62,13 @@ class SubjectType(str, Enum):
 class RoomType(str, Enum):
     CLASSROOM = "CLASSROOM"
     SEMINAR_HALL = "SEMINAR_HALL"
+    LAB = "LAB"
+
+
+class OwnershipType(str, Enum):
+    DEPARTMENT = "DEPARTMENT"
+    SHARED = "SHARED"
+    INSTITUTIONAL = "INSTITUTIONAL"
 
 
 class LabType(str, Enum):
@@ -185,6 +192,7 @@ class FacultyProfile(BaseModel):
 class Subject(BaseModel):
     id: str = Field(description="Unique stable Subject ID, independent of course code")
     code: Optional[str] = Field(default=None, max_length=20, description="Optional VTU Course Code")
+    course_code: Optional[str] = Field(default=None, max_length=20, description="Alias for code")
     course_name: Optional[str] = Field(default=None, min_length=1, max_length=150, description="Subject / Course name")
     title: Optional[str] = Field(default=None, min_length=1, max_length=150, description="Alias for course_name")
     department_id: Optional[str] = Field(default=None, max_length=50)
@@ -219,6 +227,12 @@ class Subject(BaseModel):
     @classmethod
     def sync_subject_fields(cls, data: Any) -> Any:
         if isinstance(data, dict):
+            # 0. Sync code and course_code
+            code = data.get("code") or data.get("course_code")
+            if code:
+                data["code"] = code
+                data["course_code"] = code
+
             # 1. Sync course_name and title
             name = data.get("course_name") or data.get("title") or data.get("name")
             if name:
@@ -261,12 +275,16 @@ class Subject(BaseModel):
 # =====================================================================
 
 class Room(BaseModel):
-    id: str = Field(description="e.g. room_ab04")
-    name: str = Field(min_length=1, max_length=50)
+    id: str = Field(description="e.g. room_ab04, lab_f101")
+    name: str = Field(min_length=1, max_length=100)
+    room_number: Optional[str] = None
     room_type: RoomType = RoomType.CLASSROOM
-    capacity: int = Field(default=60, ge=10, le=300)
+    ownership_type: str = "DEPARTMENT"  # DEPARTMENT, SHARED, INSTITUTIONAL
+    shared_departments: List[str] = Field(default_factory=list)
+    capacity: int = Field(default=60, ge=5, le=500)
     building_or_block: Optional[str] = None
     department_id: Optional[str] = None
+    is_active: bool = True
     is_available: bool = True
     availability_status: str = "AVAILABLE"  # AVAILABLE, UNAVAILABLE, MAINTENANCE
     is_external: bool = False
@@ -278,6 +296,8 @@ class Room(BaseModel):
     verification_status: VerificationStatus = VerificationStatus.VERIFIED
     last_verified_at: Optional[str] = Field(default_factory=utc_now_iso)
     verification_notes: Optional[str] = None
+    created_by: Optional[str] = None
+    updated_by: Optional[str] = None
     created_at: str = Field(default_factory=utc_now_iso)
     updated_at: str = Field(default_factory=utc_now_iso)
 
@@ -311,11 +331,16 @@ class Lab(BaseModel):
     id: str = Field(description="e.g. lab_ai_data_analytic_lab")
     name: str = Field(min_length=1, max_length=100)
     room_no: Optional[str] = None
+    room_number: Optional[str] = None
+    room_type: str = "LAB"
+    ownership_type: str = "SHARED"  # DEPARTMENT, SHARED, INSTITUTIONAL
+    shared_departments: List[str] = Field(default_factory=list)
     lab_type: LabType = LabType.COMPUTER_LAB
     capacity: int = Field(default=30, ge=5, le=120)
     workstations_count: int = Field(default=30, ge=0, le=120)
-    department_id: str = "dept_general"
+    department_id: Optional[str] = "dept_general"
     building_or_block: Optional[str] = None
+    is_active: bool = True
     is_available: bool = True
     availability_status: str = "AVAILABLE"  # AVAILABLE, UNAVAILABLE, EXTERNAL, MAINTENANCE
     is_external: bool = False
@@ -329,6 +354,8 @@ class Lab(BaseModel):
     verification_status: VerificationStatus = VerificationStatus.VERIFIED
     last_verified_at: Optional[str] = Field(default_factory=utc_now_iso)
     verification_notes: Optional[str] = None
+    created_by: Optional[str] = None
+    updated_by: Optional[str] = None
     created_at: str = Field(default_factory=utc_now_iso)
     updated_at: str = Field(default_factory=utc_now_iso)
 
@@ -418,7 +445,7 @@ class TimetableSlot(BaseModel):
     start_time: str = Field(pattern=r"^\d{2}:\d{2}$", description="HH:MM format, e.g. 09:00")
     end_time: str = Field(pattern=r"^\d{2}:\d{2}$", description="HH:MM format, e.g. 10:00")
     subject_id: str = Field(description="References subjects.id")
-    faculty_id: str = Field(description="References faculty.id")
+    faculty_id: Optional[str] = Field(default=None, description="References faculty.id")
     room_id: Optional[str] = Field(default=None, description="References rooms.id")
     lab_id: Optional[str] = Field(default=None, description="References labs.id")
     subject_code: Optional[str] = None
@@ -437,6 +464,9 @@ class TimetableSlot(BaseModel):
     batch_id: Optional[str] = None
     batch_student_count: Optional[int] = None
     duration_slots: int = 1
+    session_duration_slots: Optional[int] = None
+    is_tutorial: bool = False
+    session_type: Optional[str] = None
     practical_session_id: Optional[str] = None
     allocation_status: str = "SCHEDULED"  # SCHEDULED, PENDING_LAB_ALLOCATION, UNAVAILABLE
     allocation_notes: Optional[str] = None
@@ -453,6 +483,8 @@ class TimetableSlot(BaseModel):
                 data["period"] = slot
             if "is_practical" in data and "is_lab" not in data:
                 data["is_lab"] = data["is_practical"]
+            if data.get("session_duration_slots") is None and data.get("duration_slots") is not None:
+                data["session_duration_slots"] = data["duration_slots"]
         return data
 
 
@@ -461,8 +493,9 @@ class TimetableSlot(BaseModel):
 # =====================================================================
 
 class WorkloadRecord(BaseModel):
-    id: str = Field(description="e.g. wl_2026_odd_fac01")
+    id: str = Field(description="e.g. wl_2026_2027_odd_sem3_fac01")
     academic_year: str = Field(pattern=r"^\d{4}-\d{4}$")
+    semester: Optional[int] = Field(default=None, ge=1, le=8, description="Semester number (1-8)")
     semester_type: SemesterType = SemesterType.ODD
     faculty_id: str = Field(description="References faculty.id")
     department_id: str
@@ -471,6 +504,12 @@ class WorkloadRecord(BaseModel):
     total_hours: float = Field(ge=0.0)
     max_allowed_hours: int = Field(ge=4, le=40)
     is_overloaded: bool = False
+    teaching_workload: float = Field(default=0.0, ge=0.0, description="Contact teaching hours (theory + practicals)")
+    institutional_duty_workload: float = Field(default=0.0, ge=0.0, description="Recognized duty hours (coordinator, committees)")
+    total_recognized_workload: float = Field(default=0.0, ge=0.0, description="Teaching + institutional duty workload")
+    timetable_occupied_periods: int = Field(default=0, ge=0, description="Timetable periods blocked for teaching or duties")
+    target_teaching_workload: float = Field(default=16.0, ge=0.0, description="Teaching target after coordinator duty reduction")
+    duty_details: List[Dict[str, Any]] = Field(default_factory=list, description="List of recognized duties and adjustments")
     allotment_ids: List[str] = Field(default_factory=list)
     created_at: str = Field(default_factory=utc_now_iso)
     updated_at: str = Field(default_factory=utc_now_iso)
@@ -634,3 +673,82 @@ class GenerationRun(BaseModel):
     timetable_id: Optional[str] = None
     created_by: Optional[str] = None
     created_at: str = Field(default_factory=utc_now_iso)
+
+
+# =====================================================================
+# 17. Soft Constraints Collection Model
+# =====================================================================
+
+class SoftConstraintCategory(str, Enum):
+    FACULTY_PREFERENCE = "FACULTY_PREFERENCE"
+    SPREAD = "SPREAD"
+    ADJACENCY = "ADJACENCY"
+    WORKLOAD = "WORKLOAD"
+    COMPACTNESS = "COMPACTNESS"
+    DUTY = "DUTY"
+    FACILITY = "FACILITY"
+
+
+class ConstraintScopeType(str, Enum):
+    INSTITUTION = "INSTITUTION"
+    BASIC_SCIENCE = "BASIC_SCIENCE"
+    DEPARTMENT = "DEPARTMENT"
+    FACULTY = "FACULTY"
+    SECTION = "SECTION"
+    TIMETABLE = "TIMETABLE"
+
+
+class ConstraintAuditEntry(BaseModel):
+    id: str = Field(description="e.g. cah_20261129_01")
+    actor_id: str
+    actor_role: str
+    constraint_id: str
+    action: str  # ADD, REMOVE, MODIFY, ENABLE, DISABLE, REVERT
+    previous_config: Optional[Dict[str, Any]] = None
+    new_config: Optional[Dict[str, Any]] = None
+    scope_type: str = "INSTITUTION"
+    scope_id: str = "ALL"
+    details: Optional[str] = None
+    timestamp: str = Field(default_factory=utc_now_iso)
+
+
+class SoftConstraint(BaseModel):
+    id: str = Field(description="Unique constraint ID, e.g. sc_avoid_continuous_classes")
+    name: str = Field(min_length=1, max_length=150)
+    description: str = Field(default="")
+    category: str = "FACULTY_PREFERENCE"
+    rule_type: str = Field(description="Allowlisted rule identifier, e.g. AVOID_CONTINUOUS_CLASSES")
+    is_enabled: bool = True
+    priority: int = Field(default=2, ge=1, le=5, description="1=Low, 2=Medium, 3=High, 4=Very High, 5=Critical")
+    weight: float = Field(default=10.0, ge=0.0, description="Optimization objective weight")
+    scope_type: str = "INSTITUTION"  # INSTITUTION, DEPARTMENT, FACULTY, SECTION, TIMETABLE
+    scope_id: Optional[str] = "ALL"  # e.g. ALL, dept_cse, fac_id
+    parameters: Dict[str, Any] = Field(default_factory=dict)
+    source: str = "manual"  # manual, natural_language
+    created_at: str = Field(default_factory=utc_now_iso)
+    updated_at: str = Field(default_factory=utc_now_iso)
+    created_by: Optional[str] = None
+
+
+# =====================================================================
+# 18. Institutional Duties Collection Model
+# =====================================================================
+
+class InstitutionalDutyRecord(BaseModel):
+    id: str = Field(description="e.g. duty_dept_coord_fac01")
+    faculty_id: Optional[str] = Field(default=None, description="References faculty.id")
+    faculty_name: Optional[str] = None
+    role_name: str = Field(description="e.g. Department Coordinator, NAAC Coordinator")
+    department_id: Optional[str] = None
+    academic_year: str = Field(pattern=r"^\d{4}-\d{4}$")
+    duty_hours_per_week: float = Field(default=3.0, ge=0.0, description="Recognized weekly duty workload hours")
+    teaching_reduction_hours: float = Field(default=3.0, ge=0.0, description="Reduction applied to target teaching load")
+    blocked_periods: List[Dict[str, Any]] = Field(
+        default_factory=list,
+        description="List of periods blocked for duty, e.g. [{'day': 'WEDNESDAY', 'period': 4}]",
+    )
+    is_active: bool = True
+    notes: Optional[str] = None
+    created_at: str = Field(default_factory=utc_now_iso)
+    updated_at: str = Field(default_factory=utc_now_iso)
+

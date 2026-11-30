@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 
 from app.core.config import settings
 from app.core.firebase import firebase_manager
+from app.core.cache import cache_manager
 from app.core.exceptions import (
     EntityNotFoundError,
     DuplicateEntityError,
@@ -36,6 +37,7 @@ from app.routers import (
     realtime,
     departments,
     sections,
+    constraints,
 )
 
 # Configure standard logging
@@ -69,8 +71,13 @@ async def lifespan(app: FastAPI):
             "Firebase is unconfigured. The server is running, but database features require configuration in backend/.env"
         )
     
+    # Initialize cache manager (Redis with in-memory fallback)
+    await cache_manager.initialize()
+
     yield
     
+    # Shutdown cache connections cleanly
+    await cache_manager.close()
     logger.info("Shutting down %s...", settings.APP_NAME)
 
 
@@ -162,6 +169,7 @@ app.include_router(preferences.router)
 app.include_router(fixed_classrooms.router)
 app.include_router(realtime.router)
 app.include_router(auth.router)
+app.include_router(constraints.router)
 
 
 @app.get("/", summary="Root Index", tags=["General"])
