@@ -30,11 +30,12 @@ class ScheduleValidationEngine:
         labs_map: Dict[str, Lab],
         institutional_locked_slots: Optional[List[Dict[str, Any]]] = None,
         external_department_slots: Optional[List[TimetableSlot]] = None,
+        institutional_duties: Optional[List[Dict[str, Any]]] = None,
         lunch_period: int = 5,
     ) -> TimetableValidationResponse:
         """
-        Validates a collection of timetable slots.
-        Returns detailed list of clashes, warnings, and error messages.
+        Validates a collection of timetable slots against all institutional, VTU, facility,
+        batch, and cross-department conflict rules.
         """
         clashes: List[Dict[str, Any]] = []
         messages: List[str] = []
@@ -46,6 +47,9 @@ class ScheduleValidationEngine:
         section_schedule = defaultdict(list)  # (day, slot_number, batch) -> [slot]
         practical_sessions = defaultdict(list)  # practical_session_id -> [slots]
         faculty_hours = defaultdict(int)
+
+        # Faculty session type index for adjacency checks: (faculty_id, day, period) -> is_lab
+        faculty_period_types = {}
 
         # 1. Index external department slots (e.g. Basic Science faculty teaching in other branches)
         if external_department_slots:
@@ -76,55 +80,62 @@ class ScheduleValidationEngine:
                     "message": f"Session for '{sub_title}' scheduled during institutional lunch break (Period {lunch_period}).",
                 })
 
-            # Check Faculty Double-Booking
-            f_key = (slot.faculty_id, slot.day, slot.slot_number)
-            existing_f = faculty_schedule[f_key]
-            if existing_f:
-                clashes.append({
-                    "type": "FACULTY_DOUBLE_BOOKING",
-                    "severity": "ERROR",
-                    "faculty_id": slot.faculty_id,
-                    "day": slot.day.value,
-                    "slot_number": slot.slot_number,
-                    "message": (
-                        f"Faculty '{fac_name}' is double-booked on {slot.day.value} at Period {slot.slot_number} "
-                        f"across sessions or departments."
-                    ),
-                })
-            faculty_schedule[f_key].append(slot)
-            faculty_hours[slot.faculty_id] += 1
+            f_dur = getattr(slot, "duration_slots", 1) or 1
+            is_lab_sess = bool(getattr(slot, "is_lab", False) or slot.lab_id)
+            faculty_hours[slot.faculty_id] += f_dur
 
-            # Check Classroom Double-Booking
-            if slot.room_id:
-                r_key = (slot.room_id, slot.day, slot.slot_number)
-                existing_r = room_schedule[r_key]
-                if existing_r:
-                    rm_name = rm.name if rm else slot.room_id
-                    clashes.append({
-                        "type": "ROOM_DOUBLE_BOOKING",
-                        "severity": "ERROR",
-                        "room_id": slot.room_id,
-                        "day": slot.day.value,
-                        "slot_number": slot.slot_number,
-                        "message": f"Classroom '{rm_name}' is double-booked on {slot.day.value} at Period {slot.slot_number}.",
-                    })
-                room_schedule[r_key].append(slot)
+            for step in range(f_dur):
+                current_p = slot.slot_number + step
+                faculty_period_types[(slot.faculty_id, slot.day.value, current_p)] = is_lab_sess
 
-            # Check Laboratory Double-Booking & Suitability
-            if slot.lab_id:
-                l_key = (slot.lab_id, slot.day, slot.slot_number)
-                existing_l = lab_schedule[l_key]
-                if existing_l:
-                    lb_name = lb.name if lb else slot.lab_id
+                # Check Faculty Double-Booking
+                f_key = (slot.faculty_id, slot.day, current_p)
+                existing_f = faculty_schedule[f_key]
+                if existing_f:
                     clashes.append({
-                        "type": "LAB_DOUBLE_BOOKING",
+                        "type": "FACULTY_DOUBLE_BOOKING",
                         "severity": "ERROR",
-                        "lab_id": slot.lab_id,
+                        "faculty_id": slot.faculty_id,
                         "day": slot.day.value,
-                        "slot_number": slot.slot_number,
-                        "message": f"Laboratory '{lb_name}' is assigned to multiple batches or sessions on {slot.day.value} Period {slot.slot_number}.",
+                        "slot_number": current_p,
+                        "message": (
+                            f"Faculty '{fac_name}' is double-booked on {slot.day.value} at Period {current_p} "
+                            f"across sessions or departments."
+                        ),
                     })
-                lab_schedule[l_key].append(slot)
+                faculty_schedule[f_key].append(slot)
+
+                # Check Classroom Double-Booking
+                if slot.room_id:
+                    r_key = (slot.room_id, slot.day, current_p)
+                    existing_r = room_schedule[r_key]
+                    if existing_r:
+                        rm_name = rm.name if rm else slot.room_id
+                        clashes.append({
+                            "type": "ROOM_DOUBLE_BOOKING",
+                            "severity": "ERROR",
+                            "room_id": slot.room_id,
+                            "day": slot.day.value,
+                            "slot_number": current_p,
+                            "message": f"Classroom '{rm_name}' is double-booked on {slot.day.value} at Period {current_p}.",
+                        })
+                    room_schedule[r_key].append(slot)
+
+                # Check Laboratory Double-Booking & Suitability
+                if slot.lab_id:
+                    l_key = (slot.lab_id, slot.day, current_p)
+                    existing_l = lab_schedule[l_key]
+                    if existing_l:
+                        lb_name = lb.name if lb else slot.lab_id
+                        clashes.append({
+                            "type": "LAB_DOUBLE_BOOKING",
+                            "severity": "ERROR",
+                            "lab_id": slot.lab_id,
+                            "day": slot.day.value,
+                            "slot_number": current_p,
+                            "message": f"Laboratory '{lb_name}' is assigned to multiple batches or sessions on {slot.day.value} Period {current_p}.",
+                        })
+                    lab_schedule[l_key].append(slot)
 
                 # Validate Lab Availability
                 if lb:
@@ -219,30 +230,136 @@ class ScheduleValidationEngine:
                             "message": f"Practical session '{sess_id}' changes labs mid-session ({s1.lab_id} -> {s2.lab_id}).",
                         })
 
-        # 4. Check Faculty Workload Limits
+        # 4. Check Theory/Lab Adjacency Restriction
+        # Hard restriction: Do not schedule theory immediately before or after a faculty member's lab
+        checked_adjacent_pairs = set()
+        for (f_id, day_val, p_num), is_lab in faculty_period_types.items():
+            if is_lab:
+                fac = faculty_map.get(f_id)
+                f_name = fac.name if fac else f_id
+
+                # Check period immediately before
+                if (f_id, day_val, p_num - 1) in faculty_period_types:
+                    if not faculty_period_types[(f_id, day_val, p_num - 1)]:  # was theory
+                        pair_key = (f_id, day_val, p_num - 1, p_num)
+                        if pair_key not in checked_adjacent_pairs:
+                            checked_adjacent_pairs.add(pair_key)
+                            clashes.append({
+                                "type": "THEORY_LAB_ADJACENCY_VIOLATION",
+                                "severity": "ERROR",
+                                "faculty_id": f_id,
+                                "day": day_val,
+                                "period": p_num,
+                                "message": (
+                                    f"Theory/Lab adjacency restriction: Faculty '{f_name}' has a theory class "
+                                    f"scheduled immediately before a practical lab session on {day_val} (Period {p_num-1} and {p_num})."
+                                ),
+                            })
+
+                # Check period immediately after
+                if (f_id, day_val, p_num + 1) in faculty_period_types:
+                    if not faculty_period_types[(f_id, day_val, p_num + 1)]:  # was theory
+                        pair_key = (f_id, day_val, p_num, p_num + 1)
+                        if pair_key not in checked_adjacent_pairs:
+                            checked_adjacent_pairs.add(pair_key)
+                            clashes.append({
+                                "type": "THEORY_LAB_ADJACENCY_VIOLATION",
+                                "severity": "ERROR",
+                                "faculty_id": f_id,
+                                "day": day_val,
+                                "period": p_num,
+                                "message": (
+                                    f"Theory/Lab adjacency restriction: Faculty '{f_name}' has a theory class "
+                                    f"scheduled immediately after a practical lab session on {day_val} (Period {p_num} and {p_num+1})."
+                                ),
+                            })
+
+        # 5. Check Institutional Duty Conflicts
+        if institutional_duties:
+            for duty in institutional_duties:
+                if not duty.get("is_active", True):
+                    continue
+                d_fac = duty.get("faculty_id")
+                d_role = duty.get("role_name", "Institutional Duty")
+                for bp in duty.get("blocked_periods", []):
+                    b_day = str(bp.get("day", "")).upper()
+                    b_p = bp.get("period") or bp.get("slot_number")
+                    if b_day and b_p:
+                        # Check clash across faculty schedule
+                        matching_duty_slots = [
+                            s for (fac, d_enum, p_no), s_list in faculty_schedule.items()
+                            if fac == d_fac and getattr(d_enum, "value", str(d_enum)).upper() == b_day and p_no == int(b_p)
+                            for s in s_list
+                        ]
+                        if matching_duty_slots:
+                            fac = faculty_map.get(d_fac)
+                            f_name = fac.name if fac else d_fac
+                            clashes.append({
+                                "type": "INSTITUTIONAL_DUTY_CONFLICT",
+                                "severity": "ERROR",
+                                "faculty_id": d_fac,
+                                "day": b_day,
+                                "slot_number": int(b_p),
+                                "message": f"Faculty '{f_name}' is scheduled during an institutional duty ({d_role}) on {b_day} Period {b_p}.",
+                            })
+
+        # 6. Check Faculty Workload Limits
+        from app.services.workload_service import get_designation_max_hours
         for fac_id, total_h in faculty_hours.items():
             fac = faculty_map.get(fac_id)
-            if fac and total_h > fac.max_weekly_hours:
+            desig = getattr(fac, "designation", None)
+            custom_max = getattr(fac, "max_weekly_hours", None)
+            max_h = get_designation_max_hours(getattr(desig, "value", str(desig or "")), custom_max)
+            if total_h > max_h:
                 clashes.append({
                     "type": "FACULTY_OVERLOAD",
                     "severity": "WARNING",
                     "faculty_id": fac_id,
                     "total_hours": total_h,
-                    "max_hours": fac.max_weekly_hours,
-                    "message": f"Faculty '{fac.name}' is assigned {total_h} hours, exceeding maximum workload limit ({fac.max_weekly_hours}h).",
+                    "max_hours": max_h,
+                    "message": f"Faculty '{fac.name if fac else fac_id}' is assigned {total_h} hours, exceeding maximum workload limit ({max_h}h).",
                 })
 
-        # 5. Check Dean-Locked Slots Preservation
+        # 7. Check Dean-Locked Slots Preservation
         if institutional_locked_slots:
+            flattened_locks = []
             for locked in institutional_locked_slots:
-                l_day = locked.get("day")
-                l_period = locked.get("slot_number") or locked.get("startPeriod")
-                matching = [s for s in slots if s.day.value == l_day and s.slot_number == l_period]
+                p_slots = locked.get("period_slots")
+                if p_slots and isinstance(p_slots, list):
+                    for ps in p_slots:
+                        item = dict(locked)
+                        item["day"] = str(ps.get("day", "")).upper()
+                        item["period"] = ps.get("period") or ps.get("slot_number")
+                        flattened_locks.append(item)
+                else:
+                    item = dict(locked)
+                    if item.get("day"):
+                        item["day"] = str(item["day"]).upper()
+                    flattened_locks.append(item)
+
+            for locked in flattened_locks:
+                l_day = str(locked.get("day") or "").upper()
+                l_period = locked.get("slot_number") or locked.get("startPeriod") or locked.get("period")
+                if l_period is not None:
+                    try:
+                        l_period = int(l_period)
+                    except (ValueError, TypeError):
+                        l_period = None
+
+                if not l_day or l_period is None:
+                    continue
+
+                matching = [
+                    s for s in slots
+                    if (s.day.value if hasattr(s.day, "value") else str(s.day)).upper() == l_day
+                    and s.slot_number == l_period
+                ]
                 if not matching:
+                    lock_desc = locked.get("name") or locked.get("subject_name") or locked.get("subject_id") or "Institutional Slot"
                     clashes.append({
                         "type": "DEAN_LOCK_VIOLATION",
                         "severity": "ERROR",
-                        "message": f"Dean-locked institutional slot '{locked.get('name')}' is missing on {l_day} Period {l_period}.",
+                        "message": f"Dean-locked institutional slot '{lock_desc}' is missing on {l_day} Period {l_period}.",
                     })
 
         error_count = sum(1 for c in clashes if c.get("severity") == "ERROR")
