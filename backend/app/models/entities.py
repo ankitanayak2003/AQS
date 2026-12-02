@@ -217,6 +217,9 @@ class Subject(BaseModel):
     verification_status: VerificationStatus = VerificationStatus.VERIFIED
     last_verified_at: Optional[str] = Field(default_factory=utc_now_iso)
     verification_notes: Optional[str] = None
+    cycle: Optional[str] = Field(default=None, description="Cycle name, e.g. Physics, Chemistry, Both")
+    cycles: Optional[List[str]] = Field(default=None, description="List of cycles where subject is taught")
+    stream: Optional[str] = Field(default=None, description="Stream name, e.g. CSE, EEE, ME")
     is_placeholder: bool = False
     data_status: str = "COMPLETE"
     is_active: bool = True

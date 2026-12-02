@@ -13,6 +13,11 @@ import {
   resolveCoordinatorDepartment,
 } from '../utils/syncIntegrity';
 import {
+  isPhysicsCycleSubject,
+  isChemistryCycleSubject,
+  mapToBasicScienceSubject,
+} from '../utils/cycleSubjects';
+import {
   InstitutionalSlot,
   FirstYearSection,
   DepartmentInfo,
@@ -600,66 +605,93 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         });
         setDeanSubjects(liveDeanSubjects);
 
-        const phySubs: BasicScienceSubject[] = subRes.value
-          .filter(
-            (s: any) =>
-              s.semester === 1 ||
-              s.department_id === 'dept_physics' ||
-              s.course_name?.toLowerCase().includes('physics') ||
-              (s.department_id === 'dept_basic_science' && (s.semester === 1 || !s.semester)) ||
-              (s.department_id === null && (s.semester === 1 || !s.semester))
-          )
-          .map((s: any) => {
-            const matchedAllots = liveAllotments.filter(
-              (a: any) => a.subject_id === s.id || (s.code && a.subject_code === s.code)
-            );
-            const facultyNames = Array.from(
-              new Set(matchedAllots.map((a: any) => a.faculty_name || a.faculty_id).filter(Boolean))
-            );
-            return {
-              id: s.id,
-              cycle: 'Physics',
-              name: s.course_name || s.title || '',
-              code: s.code || '',
-              ltp: s.l_t_p || '3:0:0',
-              type: s.is_lab ? 'Practical' : 'Theory',
-              credits: s.credits || 4,
-              numFaculty: facultyNames.length,
-              facultyNames,
-              semesterNumber: 1,
-            };
-          });
-        setPhysicsSubjects(phySubs);
+        const phySeen = new Set<string>();
+        const phySubs: BasicScienceSubject[] = [];
 
-        const chemSubs: BasicScienceSubject[] = subRes.value
-          .filter(
-            (s: any) =>
-              s.semester === 2 ||
-              s.department_id === 'dept_chemistry' ||
-              s.course_name?.toLowerCase().includes('chemistry') ||
-              (s.department_id === 'dept_basic_science' && s.semester === 2) ||
-              (s.department_id === null && s.semester === 2)
-          )
-          .map((s: any) => {
-            const matchedAllots = liveAllotments.filter(
-              (a: any) => a.subject_id === s.id || (s.code && a.subject_code === s.code)
-            );
-            const facultyNames = Array.from(
-              new Set(matchedAllots.map((a: any) => a.faculty_name || a.faculty_id).filter(Boolean))
-            );
-            return {
-              id: s.id,
-              cycle: 'Chemistry',
-              name: s.course_name || s.title || '',
-              code: s.code || '',
-              ltp: s.l_t_p || '3:0:0',
-              type: s.is_lab ? 'Practical' : 'Theory',
-              credits: s.credits || 4,
-              numFaculty: facultyNames.length,
-              facultyNames,
-              semesterNumber: 2,
-            };
-          });
+        subRes.value.forEach((s: any) => {
+          if (isPhysicsCycleSubject(s, liveAllotments)) {
+            const code = (s.code || '').trim().toUpperCase();
+            const key = code || s.id || s.course_name;
+            if (!phySeen.has(key) && !phySeen.has(code) && !phySeen.has(s.id)) {
+              if (key) phySeen.add(key);
+              if (code) phySeen.add(code);
+              if (s.id) phySeen.add(s.id);
+              if (s.course_name) phySeen.add(String(s.course_name).toLowerCase().trim());
+              phySubs.push(mapToBasicScienceSubject(s, 'Physics', liveAllotments));
+            }
+          }
+        });
+
+        const chemSeen = new Set<string>();
+        const chemSubs: BasicScienceSubject[] = [];
+
+        subRes.value.forEach((s: any) => {
+          if (isChemistryCycleSubject(s, liveAllotments)) {
+            const code = (s.code || '').trim().toUpperCase();
+            const key = code || s.id || s.course_name;
+            if (!chemSeen.has(key) && !chemSeen.has(code) && !chemSeen.has(s.id)) {
+              if (key) chemSeen.add(key);
+              if (code) chemSeen.add(code);
+              if (s.id) chemSeen.add(s.id);
+              if (s.course_name) chemSeen.add(String(s.course_name).toLowerCase().trim());
+              chemSubs.push(mapToBasicScienceSubject(s, 'Chemistry', liveAllotments));
+            }
+          }
+        });
+
+        // Scan live allotments for any first-year subjects not present in subRes.value
+        liveAllotments.forEach((a: any) => {
+          const code = (a.subject_code || '').trim().toUpperCase();
+          const name = a.subject_name || '';
+          const isPhyAllot = a.cycle?.toLowerCase() === 'physics' || a.department_id === 'dept_physics' || ['D', 'E', 'F'].includes(a.section) || name.toLowerCase().includes('physics') || code.startsWith('25PH');
+          const isChemAllot = a.cycle?.toLowerCase() === 'chemistry' || a.department_id === 'dept_chemistry' || ['A', 'B', 'C'].includes(a.section) || name.toLowerCase().includes('chemistry') || code.startsWith('25CH');
+
+          if (isPhyAllot) {
+            const key = code || a.subject_id || name;
+            if (key && !phySeen.has(key) && !phySeen.has(code) && !phySeen.has(a.subject_id)) {
+              phySeen.add(key);
+              if (code) phySeen.add(code);
+              if (a.subject_id) phySeen.add(a.subject_id);
+              const fName = a.faculty_name || a.faculty_id;
+              phySubs.push({
+                id: a.subject_id || `sub_phy_${code.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
+                cycle: 'Physics',
+                name: name || code,
+                code: code,
+                ltp: a.is_practical ? '0:0:2' : '3:0:0',
+                type: a.is_practical ? 'Practical' : 'Theory',
+                credits: a.is_practical ? 1.5 : 4,
+                numFaculty: fName ? 1 : 1,
+                facultyNames: fName ? [fName] : [],
+                semesterNumber: a.semester || 1,
+              });
+            }
+          }
+
+          if (isChemAllot) {
+            const key = code || a.subject_id || name;
+            if (key && !chemSeen.has(key) && !chemSeen.has(code) && !chemSeen.has(a.subject_id)) {
+              chemSeen.add(key);
+              if (code) chemSeen.add(code);
+              if (a.subject_id) chemSeen.add(a.subject_id);
+              const fName = a.faculty_name || a.faculty_id;
+              chemSubs.push({
+                id: a.subject_id || `sub_chem_${code.toLowerCase().replace(/[^a-z0-9]/g, '_')}`,
+                cycle: 'Chemistry',
+                name: name || code,
+                code: code,
+                ltp: a.is_practical ? '0:0:2' : '3:0:0',
+                type: a.is_practical ? 'Practical' : 'Theory',
+                credits: a.is_practical ? 1.5 : 4,
+                numFaculty: fName ? 1 : 1,
+                facultyNames: fName ? [fName] : [],
+                semesterNumber: a.semester || 1,
+              });
+            }
+          }
+        });
+
+        setPhysicsSubjects(phySubs);
         setChemistrySubjects(chemSubs);
       }
 
