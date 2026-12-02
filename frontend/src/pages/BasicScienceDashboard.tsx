@@ -14,7 +14,7 @@ const BASIC_SCI_NAV_ITEMS: NavItem[] = [
   { id: 'faculty-workload', label: 'Faculty Workload' },
   { id: 'chemistry-timetable', label: 'Chemistry Cycle' },
   { id: 'physics-timetable', label: 'Physics Cycle' },
-  { id: 'final-timetables', label: 'Final Timetables' },
+  { id: 'final-timetables', label: 'Final Timetable' },
 ];
 
 interface BasicScienceDashboardProps {
@@ -43,6 +43,7 @@ export const BasicScienceDashboard: React.FC<BasicScienceDashboardProps> = ({
         onLogout={onLogout}
         isOpenControlled={isMobileNavOpen}
         onToggleControlled={() => setIsMobileNavOpen((prev) => !prev)}
+        pairFinalWithSignOut={true}
       />
 
       <main className="flex-1 p-3.5 sm:p-5 lg:p-5 max-w-7xl w-full mx-auto space-y-4">
