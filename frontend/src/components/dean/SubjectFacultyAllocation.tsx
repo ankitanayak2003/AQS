@@ -1,5 +1,5 @@
 import React, { useState, useRef, useEffect } from 'react';
-import { Plus, Edit2, Trash2, Check, X, AlertTriangle, Loader2, UserMinus, Inbox } from 'lucide-react';
+import { Plus, Edit2, Trash2, Check, X, AlertTriangle, Loader2, UserMinus } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
 import { DeanSubject, DEAN_DEPARTMENTS } from '../../data/workflowDemoData';
 import { InstitutionalClassroomsAndLabs } from './InstitutionalClassroomsAndLabs';
@@ -124,13 +124,9 @@ export const SubjectFacultyAllocation: React.FC = () => {
     });
   }, [deanSubjects, selectedSemesterNum, selectedStudentYear, selectedSemester, selectedDepartment, isFirstYear]);
 
-  // Synchronized Allocated Table vs Unallocated Subject Tray
+  // Synchronized Allocated Subject Catalog
   const allocatedSubjects = React.useMemo(() => {
     return scopedSubjects.filter((s) => s.facultyNames && s.facultyNames.length > 0);
-  }, [scopedSubjects]);
-
-  const unallocatedSubjects = React.useMemo(() => {
-    return scopedSubjects.filter((s) => !s.facultyNames || s.facultyNames.length === 0);
   }, [scopedSubjects]);
 
   const handleDeallocate = async (subject: DeanSubject) => {
@@ -142,44 +138,12 @@ export const SubjectFacultyAllocation: React.FC = () => {
     try {
       await updateDeanSubject(subject.id, { facultyNames: [] });
       if (isMountedRef.current) {
-        setSuccessMsg(`Deallocated "${subject.name}" and returned to Subject Tray.`);
+        setSuccessMsg(`Deallocated "${subject.name}".`);
         setTimeout(() => setSuccessMsg(''), 4000);
       }
     } catch (err: any) {
       if (isMountedRef.current) {
         setErrorMsg(`Failed to deallocate: ${err?.message || 'Backend error'}`);
-      }
-    } finally {
-      if (isMountedRef.current) {
-        setIsSaving(false);
-      }
-    }
-  };
-
-  const handleQuickAllocate = async (subject: DeanSubject, facultyName: string) => {
-    if (!facultyName) return;
-    if (!canPersistToBackend) {
-      setErrorMsg('Cannot allocate subject: backend synchronization is pending or failed.');
-      return;
-    }
-    setIsSaving(true);
-    try {
-      await updateDeanSubject(subject.id, {
-        facultyNames: [facultyName],
-        numFaculty: 1,
-        academicYear: selectedAcademicYear,
-        studentYear: selectedStudentYear,
-        semester: selectedSemester,
-        department: isFirstYear ? null : selectedDepartment,
-        section: selectedSection,
-      });
-      if (isMountedRef.current) {
-        setSuccessMsg(`Allocated "${subject.name}" to ${facultyName} and added to Allocated Catalog.`);
-        setTimeout(() => setSuccessMsg(''), 4000);
-      }
-    } catch (err: any) {
-      if (isMountedRef.current) {
-        setErrorMsg(`Failed to allocate: ${err?.message || 'Backend error'}`);
       }
     } finally {
       if (isMountedRef.current) {
@@ -671,7 +635,7 @@ export const SubjectFacultyAllocation: React.FC = () => {
 
         {allocatedSubjects.length === 0 ? (
           <div className="p-6 text-center bg-surface rounded-card border border-border-beige text-xs sm:text-sm text-ink-muted">
-            No allocated subjects found for {isFirstYear ? 'First Year' : selectedDepartment} (Semester {selectedSemesterNum}). Assign faculty to courses in the Subject Tray below or add new subjects.
+            No allocated subjects found for {isFirstYear ? 'First Year' : selectedDepartment} (Semester {selectedSemesterNum}). Assign faculty or add new subjects using the form above.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -731,7 +695,7 @@ export const SubjectFacultyAllocation: React.FC = () => {
                     type="button"
                     onClick={() => handleDeallocate(subject)}
                     className="p-1 text-ink-muted hover:text-amber-600 rounded hover:bg-canvas transition-colors"
-                    title="Deallocate (Return to Subject Tray)"
+                    title="Deallocate Subject"
                   >
                     <UserMinus className="w-3.5 h-3.5" />
                   </button>
@@ -751,103 +715,6 @@ export const SubjectFacultyAllocation: React.FC = () => {
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Subject Tray: Unallocated Courses for Selected Semester */}
-      <div className="bg-surface rounded-card border border-border-beige shadow-crisp p-3.5 space-y-3">
-        <div className="flex items-center justify-between pb-2 border-b border-border-beige">
-          <div className="flex items-center gap-2">
-            <Inbox className="w-4 h-4 text-primary" />
-            <h3 className="font-headline text-sm sm:text-base font-semibold text-primary">
-              Subject Tray — Unallocated Courses (Semester {selectedSemesterNum})
-            </h3>
-          </div>
-          <span className="text-[10px] font-mono text-ink-muted">
-            {unallocatedSubjects.length} Courses Available in Tray
-          </span>
-        </div>
-
-        {unallocatedSubjects.length === 0 ? (
-          <div className="p-4 bg-canvas-muted rounded text-xs text-ink-muted text-center border border-dashed border-border-beige">
-            All subjects for {isFirstYear ? 'First Year' : selectedDepartment} (Semester {selectedSemesterNum}) are currently allocated.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {unallocatedSubjects.map((subject) => (
-              <div
-                key={subject.id}
-                className="p-3 bg-canvas-paper rounded border border-border-beige hover:border-primary shadow-crisp-sm flex flex-col justify-between transition-all space-y-2 text-xs"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    {subject.code ? (
-                      <span className="px-2 py-0.5 rounded bg-primary-subtle text-primary font-mono font-bold text-xs">
-                        {subject.code}
-                      </span>
-                    ) : (
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-canvas text-ink-muted border border-border-subtle">
-                        {subject.type}
-                      </span>
-                    )}
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-canvas text-ink-muted border border-border-subtle">
-                      {subject.type}
-                    </span>
-                  </div>
-
-                  <h4 className="font-semibold text-ink mt-1.5 leading-snug" title={subject.name}>
-                    {subject.name}
-                  </h4>
-                  <div className="flex items-center gap-2 mt-1 text-[10px] font-mono text-ink-muted">
-                    <span>L:T:P: {subject.ltp || '3:0:0'}</span>
-                    <span>•</span>
-                    <span>Credits: {subject.credits || 3}</span>
-                  </div>
-                </div>
-
-                <div className="pt-2 border-t border-border-subtle space-y-1.5">
-                  <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-light">
-                    Allocate to Faculty:
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <select
-                      value=""
-                      disabled={isSaving || !canPersistToBackend}
-                      onChange={(e) => {
-                        if (e.target.value) {
-                          handleQuickAllocate(subject, e.target.value);
-                        }
-                      }}
-                      className="w-full px-2 py-1 text-xs bg-canvas rounded border border-border-beige text-ink font-semibold focus:outline-none focus:border-primary disabled:opacity-60"
-                    >
-                      <option value="">Select Faculty to Allocate...</option>
-                      {registeredFaculty.map((fName) => (
-                        <option key={fName} value={fName}>
-                          {fName}
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => handleEditClick(subject)}
-                      className="p-1 text-ink-muted hover:text-primary rounded hover:bg-canvas transition-colors flex-shrink-0"
-                      title="Edit Subject"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteClick(subject.id, subject.code || subject.name)}
-                      className="p-1 text-ink-muted hover:text-red-600 rounded hover:bg-canvas transition-colors flex-shrink-0"
-                      title="Delete Subject"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
                 </div>
               </div>
             ))}

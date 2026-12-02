@@ -1,5 +1,4 @@
 import React, { useState, useMemo, useRef } from 'react';
-import { ShieldCheck, Lock, AlertCircle } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
 import { DownloadPdfButton } from '../common/DownloadPdfButton';
 import { getTimetablePdfFilename } from '../../utils/timetablePdfExport';
@@ -43,11 +42,11 @@ export const BasicScienceFinalTimetables: React.FC = () => {
 
   const subjects = selectedCycle === 'Chemistry' ? chemistrySubjects : physicsSubjects;
 
-  // Auto-generate course table (Table 1 of reference document)
+  // Table 1 Course Mapping calculation identical to DeptTimetableViewer
   const courseSummary = useMemo(() => {
     const map = new Map<
       string,
-      { code: string; name: string; facultySet: Set<string>; type: string; hours: number }
+      { code: string; title: string; facultyName: string; type: string; hours: number }
     >();
 
     placements.forEach((p) => {
@@ -56,59 +55,60 @@ export const BasicScienceFinalTimetables: React.FC = () => {
       const codeKey = code.toUpperCase();
       const existing = map.get(codeKey);
 
-      const orig = subjects.find((s) => s.code && s.code.trim().toUpperCase() === codeKey);
+      const orig = subjects.find(
+        (s) => (s.code || '').trim().toUpperCase() === codeKey
+      );
       const type = orig?.type || (p.isDeanLocked ? 'Institutional Slot' : 'Theory');
 
       if (!existing) {
-        const set = new Set<string>();
-        if (p.facultyName) {
-          p.facultyName.split(/[,/&]/).forEach((f) => set.add(f.trim()));
-        }
         map.set(codeKey, {
           code,
-          name: p.subjectName || orig?.name || code,
-          facultySet: set,
+          title: p.subjectName || orig?.name || code,
+          facultyName: p.facultyName || 'Staff',
           type,
           hours: p.duration || 1,
         });
       } else {
-        if (p.facultyName) {
-          p.facultyName.split(/[,/&]/).forEach((f) => existing.facultySet.add(f.trim()));
-        }
         existing.hours += (p.duration || 1);
       }
     });
 
-    return Array.from(map.values()).map((c) => ({
-      code: c.code,
-      name: c.name,
-      type: c.type,
-      facultyList: Array.from(c.facultySet).filter(Boolean).join(', '),
-      hours: c.hours,
-    }));
+    return Array.from(map.values());
   }, [placements, subjects]);
 
   const timetableDocRef = useRef<HTMLDivElement>(null);
 
+  const assignedRoom = useMemo(() => {
+    return placements.find(
+      (p) =>
+        p.room &&
+        p.room.trim() &&
+        p.room !== 'AB-101' &&
+        p.room !== 'AB-103' &&
+        p.room !== 'LH-201' &&
+        !p.room.toLowerCase().includes('provisional')
+    )?.room;
+  }, [placements]);
+
   return (
     <div className="space-y-4 animate-fade-in text-ink">
-      {/* Selector Card (Hidden on Print) */}
+      {/* Top Banner & Selectors Card (Hidden on Print) */}
       <div className="p-3.5 sm:p-4 bg-surface rounded-card border border-border-beige shadow-crisp space-y-3 print:hidden">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2.5 border-b border-border-beige">
           <div>
             <div className="flex items-center gap-2 mb-0.5">
               <span className="text-[10px] font-mono uppercase tracking-wider text-ink-light">
-                Institutional Schedule Review
+                First-Year Class &amp; Cycle Schedules
               </span>
               <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-300">
-                Official Finalized Timetables
+                Official Basic Science Timetables
               </span>
             </div>
             <h2 className="font-headline text-xl sm:text-2xl font-semibold text-primary">
-              Final Timetables
+              Timetable Viewer
             </h2>
-            <p className="text-xs text-ink-muted mt-0.5">
-              Read-only view of finalized first-year foundational class schedules following the VTU academic blueprint.
+            <p className="text-xs text-ink-muted mt-0.5 leading-relaxed">
+              Examine finalized first-year foundational class schedules following the VTU academic blueprint.
             </p>
           </div>
 
@@ -126,7 +126,7 @@ export const BasicScienceFinalTimetables: React.FC = () => {
           />
         </div>
 
-        {/* 5 Selectors Row */}
+        {/* 5 Dynamic Selectors Row matching DeptTimetableViewer */}
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2.5 pt-0.5">
           <div>
             <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-muted mb-0.5 font-semibold">
@@ -135,7 +135,7 @@ export const BasicScienceFinalTimetables: React.FC = () => {
             <select
               value={selectedAcademicYear}
               onChange={(e) => setSelectedAcademicYear(e.target.value)}
-              className="w-full px-2.5 py-1 text-xs bg-canvas rounded border border-border-beige text-ink focus:outline-none focus:border-primary"
+              className="w-full px-2.5 py-1 text-xs bg-canvas rounded border border-border-beige text-ink font-semibold focus:outline-none focus:border-primary"
             >
               {ACADEMIC_YEARS.map((y) => (
                 <option key={y} value={y}>
@@ -169,7 +169,7 @@ export const BasicScienceFinalTimetables: React.FC = () => {
             <select
               value={selectedSemester}
               onChange={(e) => setSelectedSemester(e.target.value)}
-              className="w-full px-2.5 py-1 text-xs bg-canvas rounded border border-border-beige text-ink focus:outline-none focus:border-primary"
+              className="w-full px-2.5 py-1 text-xs bg-canvas rounded border border-border-beige text-ink font-semibold focus:outline-none focus:border-primary"
             >
               {SEMESTERS.map((sem) => (
                 <option key={sem} value={sem}>
@@ -217,28 +217,12 @@ export const BasicScienceFinalTimetables: React.FC = () => {
         </div>
       </div>
 
-      {/* Draft Notification if Not Yet Finalized */}
-      {!isFinalized && (
-        <div className="p-3.5 bg-amber-50 border border-amber-300 rounded-card flex items-center justify-between text-xs text-amber-950">
-          <div className="flex items-center gap-2">
-            <AlertCircle className="w-4 h-4 text-amber-700 flex-shrink-0" />
-            <span>
-              This timetable for <strong>{selectedCycle} Cycle ({selectedSection})</strong> is currently in <strong>Draft (Editable)</strong> state.
-              To certify and view here as official, use <strong>Lock &amp; Finalize</strong> on the {selectedCycle} Cycle Timetable Editor.
-            </span>
-          </div>
-          <span className="text-[10px] font-mono text-amber-800 uppercase font-semibold">
-            Draft Preview
-          </span>
-        </div>
-      )}
-
-      {/* Official Timetable Document Container (Styled for Screen and Clean Print) */}
+      {/* Official Timetable Document Container (Identical to DeptTimetableViewer) */}
       <div
         ref={timetableDocRef}
-        className="bg-surface rounded-card border border-border-beige shadow-crisp p-4 sm:p-5 space-y-4 print:border-none print:shadow-none print:p-0"
+        className="bg-white p-4 sm:p-6 rounded-card border border-border-beige shadow-crisp space-y-4 print:p-0 print:border-none print:shadow-none"
       >
-        {/* Document Institutional Header (Reproducing Class Timetable DS-3rd sem.docx) */}
+        {/* Institutional Header matching DeptTimetableViewer exactly */}
         <div className="pb-3 border-b-2 border-primary space-y-1">
           <div className="flex items-center justify-between gap-4">
             <img
@@ -250,16 +234,16 @@ export const BasicScienceFinalTimetables: React.FC = () => {
               <div className="text-[10px] font-mono uppercase tracking-widest text-ink-light font-semibold">
                 SHRI SODE VADIRAJA MUTT EDUCATION TRUST (R)
               </div>
-              <h1 className="font-headline text-base sm:text-lg font-bold text-[#530e21] uppercase tracking-tight leading-tight">
-                SHRI MADHWA VADIRAJA INSTITUTE OF TECHNOLOGY &amp; MANAGEMENT
-              </h1>
-              <div className="text-[10px] text-ink-muted">
-                Vishwothama Nagar, Bantakal, Udupi - 574 115, Karnataka
-              </div>
+              <h2 className="font-headline font-bold text-base sm:text-lg text-[#530e21] tracking-wide uppercase leading-tight">
+                Shri Madhwa Vadiraja Institute of Technology &amp; Management
+              </h2>
+              <p className="text-[10px] text-ink-muted">
+                Vishwothama Nagar, Bantakal, Udupi – 574 115, Karnataka
+              </p>
               <div className="pt-0.5">
-                <h2 className="font-headline text-xs sm:text-sm font-bold text-primary uppercase tracking-wider">
-                  DEPARTMENT OF BASIC SCIENCE &amp; FOUNDATIONAL ENGINEERING
-                </h2>
+                <p className="text-xs sm:text-sm font-bold text-primary uppercase">
+                  Department of Basic Science &amp; Foundational Engineering
+                </p>
                 <div className="inline-block mt-0.5 px-2.5 py-0.5 bg-canvas-muted rounded text-[10px] sm:text-[11px] font-mono font-semibold text-primary border border-border-subtle">
                   CLASS TIMETABLE — ACADEMIC YEAR {selectedAcademicYear} ({selectedCycle.toUpperCase()} CYCLE — {selectedSemester.toUpperCase()})
                 </div>
@@ -278,282 +262,220 @@ export const BasicScienceFinalTimetables: React.FC = () => {
             <span>Cycle: <strong>{selectedCycle}</strong></span>
             <span>•</span>
             <span>Section: <strong>{selectedSection}</strong></span>
-            {(() => {
-              const assignedRoom = placements.find((p) => p.room && p.room.trim() && p.room !== 'AB-101' && p.room !== 'AB-103' && p.room !== 'LH-201' && !p.room.toLowerCase().includes('provisional'))?.room;
-              return assignedRoom ? (
-                <>
-                  <span>•</span>
-                  <span>Room: <strong>{assignedRoom}</strong></span>
-                </>
-              ) : null;
-            })()}
+            {assignedRoom ? (
+              <>
+                <span>•</span>
+                <span>Room: <strong>{assignedRoom}</strong></span>
+              </>
+            ) : null}
             <span>•</span>
-            <span className="text-emerald-700 font-semibold flex items-center gap-1">
-              <ShieldCheck className="w-3.5 h-3.5" /> Approved by Basic Science Coordinator &amp; Dean
-            </span>
+            <span className="text-emerald-700 font-semibold">Official Timetable</span>
           </div>
         </div>
 
-        {/* Timetable Grid (Table 0 of reference document) */}
-        <div className="space-y-2">
-          <div className="flex items-center justify-between text-xs font-mono">
-            <span className="font-bold text-[#4A1525] uppercase">
-              Table 0: Master Weekly Schedule ({selectedCycle} Cycle — {selectedSection})
-            </span>
-            <span className="text-ink-muted">7 Periods • 3 Breaks</span>
+        {/* Status notice */}
+        {!isFinalized && (
+          <div className="p-2 bg-amber-50 border border-amber-300 rounded text-xs text-amber-900 font-medium text-center print:hidden">
+            ⚠️ Notice: This timetable is currently in <strong>DRAFT</strong> mode and has not yet been locked for public dissemination.
           </div>
+        )}
 
-          <div className="overflow-x-auto bg-white p-2 sm:p-2.5 rounded border border-black">
-            <table className="w-full border-collapse border border-black text-xs">
-              <thead>
-                <tr className="bg-[#993366] text-white font-mono text-[11px] border border-black">
-                  <th className="py-2 px-1.5 text-center font-bold border border-black bg-[#993366] text-white w-[84px] min-w-[80px] uppercase text-[10px]">
-                    DAY/TIME
-                  </th>
-                  <th className="py-1.5 px-1 text-center border border-black bg-[#993366] text-white min-w-[88px]">
-                    <div className="font-bold text-xs">Period 1</div>
-                    <div className="text-[10px] text-white/90 font-normal">9:00 - 9:55</div>
-                  </th>
-                  <th className="py-1.5 px-1 text-center border border-black bg-[#993366] text-white min-w-[88px]">
-                    <div className="font-bold text-xs">Period 2</div>
-                    <div className="text-[10px] text-white/90 font-normal">9:55 - 10:50</div>
-                  </th>
-                  <th className="py-1.5 px-0.5 text-center border border-black bg-[#EFCDDE] text-[#4A1525] w-[42px] min-w-[40px] max-w-[46px] uppercase font-bold text-[9px] tracking-wider">
-                    <div className="[writing-mode:vertical-rl] rotate-180 mx-auto whitespace-nowrap leading-none py-1">
-                      TEA BREAK
-                    </div>
-                    <div className="text-[8px] font-semibold text-[#4A1525]/85 [writing-mode:vertical-rl] rotate-180 mx-auto whitespace-nowrap leading-none mt-1">
-                      10:50-11:10
-                    </div>
-                  </th>
-                  <th className="py-1.5 px-1 text-center border border-black bg-[#993366] text-white min-w-[88px]">
-                    <div className="font-bold text-xs">Period 3</div>
-                    <div className="text-[10px] text-white/90 font-normal">11:10 - 12:05</div>
-                  </th>
-                  <th className="py-1.5 px-1 text-center border border-black bg-[#993366] text-white min-w-[88px]">
-                    <div className="font-bold text-xs">Period 4</div>
-                    <div className="text-[10px] text-white/90 font-normal">12:05 - 1:00</div>
-                  </th>
-                  <th className="py-1.5 px-0.5 text-center border border-black bg-[#F0D0E0] text-[#4A1525] w-[42px] min-w-[40px] max-w-[46px] uppercase font-bold text-[9px] tracking-wider">
-                    <div className="[writing-mode:vertical-rl] rotate-180 mx-auto whitespace-nowrap leading-none py-1">
-                      LUNCH BREAK
-                    </div>
-                    <div className="text-[8px] font-semibold text-[#4A1525]/85 [writing-mode:vertical-rl] rotate-180 mx-auto whitespace-nowrap leading-none mt-1">
-                      1:00 - 1:55
-                    </div>
-                  </th>
-                  <th className="py-1.5 px-1 text-center border border-black bg-[#993366] text-white min-w-[88px]">
-                    <div className="font-bold text-xs">Period 5</div>
-                    <div className="text-[10px] text-white/90 font-normal">1:55 - 2:50</div>
-                  </th>
-                  <th className="py-1.5 px-0.5 text-center border border-black bg-[#F0D0E0] text-[#4A1525] w-[42px] min-w-[40px] max-w-[46px] uppercase font-bold text-[9px] tracking-wider">
-                    <div className="[writing-mode:vertical-rl] rotate-180 mx-auto whitespace-nowrap leading-none py-1">
-                      LEISURE
-                    </div>
-                    <div className="text-[8px] font-semibold text-[#4A1525]/85 [writing-mode:vertical-rl] rotate-180 mx-auto whitespace-nowrap leading-none mt-1">
-                      2:50 - 3:00
-                    </div>
-                  </th>
-                  <th className="py-1.5 px-1 text-center border border-black bg-[#993366] text-white min-w-[88px]">
-                    <div className="font-bold text-xs">Period 6</div>
-                    <div className="text-[10px] text-white/90 font-normal">3:00 - 3:55</div>
-                  </th>
-                  <th className="py-1.5 px-1 text-center border border-black bg-[#993366] text-white min-w-[88px]">
-                    <div className="font-bold text-xs">Period 7</div>
-                    <div className="text-[10px] text-white/90 font-normal">3:55 - 4:45</div>
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {DAYS.map((day) => {
-                  const dayPlacements = placements.filter((p) => p.day === day);
-
-                  const getPlacementAt = (period: number) => {
-                    return dayPlacements.find((p) => p.startPeriod === period);
-                  };
-
-                  const isCoveredByPrevious = (period: number) => {
-                    return dayPlacements.some(
-                      (p) => p.startPeriod < period && period < p.startPeriod + p.duration
-                    );
-                  };
-
-                  const renderPeriodCell = (period: number) => {
-                    if (isCoveredByPrevious(period)) {
-                      return null;
-                    }
-
-                    const placement = getPlacementAt(period);
-                    const colSpan = placement?.duration || 1;
-
-                    if (placement) {
-                      return (
-                        <td
-                          key={period}
-                          colSpan={colSpan}
-                          className="p-1.5 border border-black align-middle text-center bg-white"
-                        >
-                          <div className="font-mono font-bold text-[#4A1525] text-xs leading-tight flex items-center justify-center gap-1">
-                            <span>{placement.subjectCode}</span>
-                            {placement.isDeanLocked && (
-                              <span className="text-[8px] px-1 py-0.2 rounded bg-amber-100 text-amber-900 font-mono font-bold uppercase tracking-wider">
-                                <Lock className="w-2.5 h-2.5 inline" /> Dean
-                              </span>
-                            )}
-                          </div>
-                          <div
-                            className="text-[10px] text-black leading-tight line-clamp-2 mt-0.5 font-medium"
-                            title={placement.subjectName}
-                          >
-                            {placement.subjectName}
-                          </div>
-                          <div className="text-[9px] font-mono text-neutral-700 font-semibold mt-0.5">
-                            {placement.facultyName}
-                          </div>
-                        </td>
-                      );
-                    }
-
-                    return (
-                      <td
-                        key={period}
-                        className="p-1 border border-black align-middle text-center text-neutral-400 font-mono text-xs bg-white h-[54px]"
-                      >
-                        —
-                      </td>
-                    );
-                  };
-
-                  return (
-                    <tr key={day} className="border border-black">
-                      <td className="py-2 px-1 font-mono font-bold text-white bg-[#993366] border border-black uppercase text-[10px] whitespace-nowrap text-center w-[84px] min-w-[80px]">
-                        {day}
-                      </td>
-
-                      {renderPeriodCell(1)}
-                      {renderPeriodCell(2)}
-
-                      {/* Tea Break (#EFCDDE) */}
-                      <td className="w-[42px] min-w-[40px] max-w-[46px] bg-[#EFCDDE] border border-black text-center align-middle p-0.5 text-[#4A1525] font-mono select-none">
-                        <span className="[writing-mode:vertical-rl] rotate-180 text-[8px] font-bold tracking-widest uppercase inline-block whitespace-nowrap py-1">
-                          Tea Break
-                        </span>
-                      </td>
-
-                      {renderPeriodCell(3)}
-                      {renderPeriodCell(4)}
-
-                      {/* Lunch Break (#F0D0E0) */}
-                      <td className="w-[42px] min-w-[40px] max-w-[46px] bg-[#F0D0E0] border border-black text-center align-middle p-0.5 text-[#4A1525] font-mono select-none">
-                        <span className="[writing-mode:vertical-rl] rotate-180 text-[8px] font-bold tracking-widest uppercase inline-block whitespace-nowrap py-1">
-                          Lunch Break
-                        </span>
-                      </td>
-
-                      {renderPeriodCell(5)}
-
-                      {/* Leisure Break (#F0D0E0) */}
-                      <td className="w-[42px] min-w-[40px] max-w-[46px] bg-[#F0D0E0] border border-black text-center align-middle p-0.5 text-[#4A1525] font-mono select-none">
-                        <span className="[writing-mode:vertical-rl] rotate-180 text-[8px] font-bold tracking-widest uppercase inline-block whitespace-nowrap py-1">
-                          Leisure
-                        </span>
-                      </td>
-
-                      {renderPeriodCell(6)}
-                      {renderPeriodCell(7)}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
-        </div>
-
-        {/* Automatically Generated Subject & Faculty Table (Table 1 of reference document) */}
-        <div className="space-y-2 pt-2">
-          <div className="flex items-center justify-between text-xs font-mono">
-            <span className="font-bold text-[#4A1525] uppercase">
-              Table 1: Course &amp; Faculty Allocation Registry
-            </span>
-            <span className="text-ink-muted">{courseSummary.length} Courses Allocated</span>
-          </div>
-
-          <div className="overflow-x-auto bg-white p-2 sm:p-2.5 rounded border border-black">
-            <table className="w-full border-collapse border border-black text-xs">
-              <thead>
-                <tr className="bg-[#993366] text-white font-mono text-[11px] border border-black text-left">
-                  <th className="py-1.5 px-2.5 font-bold border border-black bg-[#993366] text-white w-12 text-center">
-                    Sl. No.
-                  </th>
-                  <th className="py-1.5 px-2.5 font-bold border border-black bg-[#993366] text-white w-28">
-                    Course Code
-                  </th>
-                  <th className="py-1.5 px-2.5 font-bold border border-black bg-[#993366] text-white">
-                    Course Name
-                  </th>
-                  <th className="py-1.5 px-2.5 font-bold border border-black bg-[#993366] text-white w-40">
-                    Course Type
-                  </th>
-                  <th className="py-1.5 px-2.5 font-bold border border-black bg-[#993366] text-white">
-                    Name of the Faculty Member
-                  </th>
-                  <th className="py-1.5 px-2.5 font-bold border border-black bg-[#993366] text-white text-center w-24">
-                    Weekly Hours
-                  </th>
-                </tr>
-              </thead>
-              <tbody>
-                {courseSummary.length === 0 ? (
-                  <tr>
-                    <td colSpan={6} className="py-3 text-center text-ink-muted italic border border-black">
-                      No eligible subjects added to this class timetable yet.
+        {/* Table 0: VTU Weekly Schedule Grid matching DeptTimetableViewer */}
+        <div className="overflow-x-auto">
+          <table className="w-full border-collapse border border-black text-xs select-none">
+            <thead>
+              <tr className="bg-[#993366] text-white font-mono text-[11px] border border-black">
+                <th className="py-2 px-1.5 text-center font-bold border border-black bg-[#993366] text-white w-[84px] min-w-[80px] uppercase text-[10px]">
+                  DAY/TIME
+                </th>
+                <th className="py-2 px-1 text-center font-semibold border border-black bg-[#993366] text-white min-w-[88px]">
+                  <div className="font-bold text-[10px]">I</div>
+                  <div className="text-[8px] opacity-90 font-mono">9:00–9:55</div>
+                </th>
+                <th className="py-2 px-1 text-center font-semibold border border-black bg-[#993366] text-white min-w-[88px]">
+                  <div className="font-bold text-[10px]">II</div>
+                  <div className="text-[8px] opacity-90 font-mono">9:55–10:50</div>
+                </th>
+                <th className="py-2 px-0.5 text-center font-bold border border-black bg-[#EFCDDE] text-black w-[42px] min-w-[40px] text-[9px] uppercase tracking-wider">
+                  <div className="[writing-mode:vertical-rl] rotate-180 text-[8px] font-bold text-center mx-auto tracking-widest uppercase text-black">
+                    TEA BREAK
+                  </div>
+                </th>
+                <th className="py-2 px-1 text-center font-semibold border border-black bg-[#993366] text-white min-w-[88px]">
+                  <div className="font-bold text-[10px]">III</div>
+                  <div className="text-[8px] opacity-90 font-mono">11:10–12:05</div>
+                </th>
+                <th className="py-2 px-1 text-center font-semibold border border-black bg-[#993366] text-white min-w-[88px]">
+                  <div className="font-bold text-[10px]">IV</div>
+                  <div className="text-[8px] opacity-90 font-mono">12:05–1:00</div>
+                </th>
+                <th className="py-2 px-0.5 text-center font-bold border border-black bg-[#EFCDDE] text-black w-[42px] min-w-[40px] text-[9px] uppercase tracking-wider">
+                  <div className="[writing-mode:vertical-rl] rotate-180 text-[8px] font-bold text-center mx-auto tracking-widest uppercase text-black">
+                    LUNCH
+                  </div>
+                </th>
+                <th className="py-2 px-1 text-center font-semibold border border-black bg-[#993366] text-white min-w-[88px]">
+                  <div className="font-bold text-[10px]">V</div>
+                  <div className="text-[8px] opacity-90 font-mono">1:55–2:50</div>
+                </th>
+                <th className="py-2 px-0.5 text-center font-bold border border-black bg-[#EFCDDE] text-black w-[42px] min-w-[40px] text-[9px] uppercase tracking-wider">
+                  <div className="[writing-mode:vertical-rl] rotate-180 text-[8px] font-bold text-center mx-auto tracking-widest uppercase text-black">
+                    LEISURE
+                  </div>
+                </th>
+                <th className="py-2 px-1 text-center font-semibold border border-black bg-[#993366] text-white min-w-[88px]">
+                  <div className="font-bold text-[10px]">VI</div>
+                  <div className="text-[8px] opacity-90 font-mono">3:00–3:55</div>
+                </th>
+                <th className="py-2 px-1 text-center font-semibold border border-black bg-[#993366] text-white min-w-[88px]">
+                  <div className="font-bold text-[10px]">VII</div>
+                  <div className="text-[8px] opacity-90 font-mono">3:55–4:45</div>
+                </th>
+              </tr>
+            </thead>
+            <tbody>
+              {DAYS.map((day) => {
+                return (
+                  <tr key={day} className="border border-black h-[52px]">
+                    {/* Day Column */}
+                    <td className="py-1 px-1.5 text-center font-bold font-mono text-[10px] uppercase border border-black bg-canvas-paper text-ink">
+                      {day.substring(0, 3)}
                     </td>
+
+                    {/* Period 1 */}
+                    {renderGridCell(day, 1)}
+
+                    {/* Period 2 */}
+                    {renderGridCell(day, 2)}
+
+                    {/* Tea Break */}
+                    <td className="p-0 border border-black bg-[#EFCDDE] text-center" />
+
+                    {/* Period 3 */}
+                    {renderGridCell(day, 3)}
+
+                    {/* Period 4 */}
+                    {renderGridCell(day, 4)}
+
+                    {/* Lunch Break */}
+                    <td className="p-0 border border-black bg-[#EFCDDE] text-center" />
+
+                    {/* Period 5 */}
+                    {renderGridCell(day, 5)}
+
+                    {/* Leisure Break */}
+                    <td className="p-0 border border-black bg-[#EFCDDE] text-center" />
+
+                    {/* Period 6 */}
+                    {renderGridCell(day, 6)}
+
+                    {/* Period 7 */}
+                    {renderGridCell(day, 7)}
                   </tr>
-                ) : (
-                  courseSummary.map((c, i) => (
-                    <tr key={c.code} className="border border-black bg-white hover:bg-neutral-50">
-                      <td className="py-1.5 px-2.5 font-mono text-center text-neutral-700 border border-black">
-                        {i + 1}
-                      </td>
-                      <td className="py-1.5 px-2.5 font-mono font-bold text-[#4A1525] border border-black">
-                        {c.code}
-                      </td>
-                      <td className="py-1.5 px-2.5 font-medium text-black border border-black">
-                        {c.name}
-                      </td>
-                      <td className="py-1.5 px-2.5 font-mono text-[11px] text-neutral-800 border border-black">
-                        {c.type}
-                      </td>
-                      <td className="py-1.5 px-2.5 font-semibold text-black border border-black">
-                        {c.facultyList || 'Unassigned'}
-                      </td>
-                      <td className="py-1.5 px-2.5 font-mono font-bold text-center text-[#4A1525] border border-black">
-                        {c.hours}
-                      </td>
-                    </tr>
-                  ))
-                )}
-              </tbody>
-            </table>
-          </div>
+                );
+              })}
+            </tbody>
+          </table>
         </div>
 
-        {/* Official Institutional Sign-Off Section */}
-        <div className="pt-4 sm:pt-5 border-t border-border-beige grid grid-cols-3 gap-3 text-center text-xs font-mono text-ink">
-          <div className="space-y-0.5">
-            <div className="font-semibold text-ink">Dr. Ravindra Shenoy</div>
-            <div className="text-[10px] text-ink-light">Basic Science Coordinator</div>
+        {/* Table 1: Course and Faculty Mapping Table matching DeptTimetableViewer */}
+        <div className="pt-2">
+          <h4 className="font-headline font-bold text-xs uppercase tracking-wider text-primary mb-1">
+            Table 1: Course &amp; Faculty Mapping
+          </h4>
+          <table className="w-full border-collapse border border-black text-xs text-left">
+            <thead>
+              <tr className="bg-[#993366] text-white font-mono text-[10px] border border-black">
+                <th className="py-1.5 px-2 border border-black w-10 text-center">SL</th>
+                <th className="py-1.5 px-2 border border-black w-24">COURSE CODE</th>
+                <th className="py-1.5 px-2 border border-black">COURSE TITLE</th>
+                <th className="py-1.5 px-2 border border-black">FACULTY IN-CHARGE</th>
+                <th className="py-1.5 px-2 border border-black w-28">TYPE</th>
+                <th className="py-1.5 px-2 border border-black w-16 text-center">HRS/WK</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-black font-mono text-[11px]">
+              {courseSummary.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="py-3 text-center text-ink-muted italic border border-black">
+                    No eligible subjects added to this class timetable yet.
+                  </td>
+                </tr>
+              ) : (
+                courseSummary.map((item, idx) => (
+                  <tr key={item.code} className="border border-black">
+                    <td className="py-1 px-2 border border-black text-center">{idx + 1}</td>
+                    <td className="py-1 px-2 border border-black font-bold text-primary">{item.code}</td>
+                    <td className="py-1 px-2 border border-black font-sans font-medium text-ink">{item.title}</td>
+                    <td className="py-1 px-2 border border-black font-sans">{item.facultyName}</td>
+                    <td className="py-1 px-2 border border-black text-ink-muted">{item.type}</td>
+                    <td className="py-1 px-2 border border-black text-center font-bold">{item.hours}</td>
+                  </tr>
+                ))
+              )}
+            </tbody>
+          </table>
+        </div>
+
+        {/* Signatures Footer matching DeptTimetableViewer */}
+        <div className="grid grid-cols-3 gap-4 pt-8 text-center text-xs font-semibold text-ink border-t border-border-subtle mt-4">
+          <div>
+            <span className="block font-bold">Prof. Rajesh Shetty</span>
+            <span className="text-[10px] text-ink-muted">Timetable Coordinator</span>
           </div>
-          <div className="space-y-0.5">
-            <div className="font-semibold text-ink">Dr. Sudarshan Rao</div>
-            <div className="text-[10px] text-ink-light">Dean (Academic Affairs)</div>
+          <div>
+            <span className="block font-bold">Dr. Ravindra Shenoy</span>
+            <span className="text-[10px] text-ink-muted">Basic Science Coordinator</span>
           </div>
-          <div className="space-y-0.5">
-            <div className="font-bold text-primary">Dr. Thirumaleshwara Bhat</div>
-            <div className="text-[10px] text-ink-light">Principal</div>
+          <div>
+            <span className="block font-bold">Dr. Thirumaleshwara Bhat</span>
+            <span className="text-[10px] text-ink-muted">Principal, SMVITM</span>
           </div>
         </div>
       </div>
     </div>
   );
+
+  // Helper to render grid cell identical to DeptTimetableViewer
+  function renderGridCell(day: (typeof DAYS)[number], period: number) {
+    const placement = placements.find(
+      (p) => p.day === day && period >= p.startPeriod && period < p.startPeriod + p.duration
+    );
+
+    if (placement && placement.startPeriod !== period) {
+      return null;
+    }
+
+    const colSpan = placement ? placement.duration : 1;
+
+    if (placement) {
+      return (
+        <td
+          key={`${day}-${period}`}
+          colSpan={colSpan}
+          className={`p-1 border border-black text-center align-middle ${
+            placement.isDeanLocked ? 'bg-amber-50/70' : 'bg-white'
+          }`}
+        >
+          <div className="flex flex-col items-center justify-center p-0.5 min-h-[44px]">
+            <span className="font-mono font-bold text-primary text-[10px] leading-tight block">
+              {placement.subjectCode}
+            </span>
+            <span className="text-[9px] text-ink font-semibold truncate max-w-[120px] block leading-tight">
+              {placement.subjectName}
+            </span>
+            <span className="text-[8px] text-ink-muted font-mono truncate max-w-[120px] block leading-tight">
+              {placement.facultyName} {placement.room ? `• ${placement.room}` : ''}
+            </span>
+          </div>
+        </td>
+      );
+    }
+
+    return (
+      <td key={`${day}-${period}`} className="p-1 border border-black text-center align-middle bg-white">
+        <span className="text-[10px] text-ink-light/50">—</span>
+      </td>
+    );
+  }
 };

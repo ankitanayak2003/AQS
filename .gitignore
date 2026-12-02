@@ -45,6 +45,8 @@ frontend/scripts/output/
 # IDE & OS Files
 .vscode/
 .idea/
+~$*
+*.tmp
 *.swp
 *.swo
 .DS_Store

@@ -12,13 +12,11 @@ import {
   X,
   Info,
   Loader2,
-  Sliders,
 } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
 import { useDragAutoScroll } from '../../hooks/useDragAutoScroll';
 import { GeneratorCourseTable, GeneratorCourseItem } from '../common/GeneratorCourseTable';
 import { TimetableRoomSelector } from '../common/TimetableRoomSelector';
-import { NaturalLanguageConstraintManager } from '../common/NaturalLanguageConstraintManager';
 import { shouldApplyRemotePlacements } from '../../utils/syncIntegrity';
 import {
   DeanSubject,
@@ -71,7 +69,6 @@ export const DeanTimetableEditor: React.FC = () => {
   const [selectedSemester, setSelectedSemester] = useState('Odd Semester');
   const [selectedDepartment, setSelectedDepartment] = useState('AIDS');
   const [selectedSection, setSelectedSection] = useState('Section A');
-  const [isConstraintManagerOpen, setIsConstraintManagerOpen] = useState(false);
 
   const isFirstYear = selectedStudentYear === 'First Year';
 
@@ -736,16 +733,6 @@ export const DeanTimetableEditor: React.FC = () => {
 
           {/* Action Buttons */}
           <div className="flex flex-wrap items-center gap-2">
-            <button
-              type="button"
-              onClick={() => setIsConstraintManagerOpen(true)}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-canvas-paper hover:bg-canvas text-primary border border-primary/30 transition-colors shadow-crisp-sm"
-              title="Configure Institutional and Departmental Soft Constraints"
-            >
-              <Sliders className="w-3.5 h-3.5 text-primary" />
-              <span>Constraints & Preferences</span>
-            </button>
-
             <button
               type="button"
               onClick={handleCheckClashes}
@@ -1488,15 +1475,6 @@ export const DeanTimetableEditor: React.FC = () => {
           </div>
         </div>
       )}
-
-      {/* Natural Language Constraint Manager Modal */}
-      <NaturalLanguageConstraintManager
-        isOpen={isConstraintManagerOpen}
-        onClose={() => setIsConstraintManagerOpen(false)}
-        departmentId={selectedDepartment ? `dept_${selectedDepartment.toLowerCase()}` : undefined}
-        departmentCode={selectedDepartment || "INSTITUTION"}
-        onConstraintsChanged={() => {}}
-      />
     </div>
   );
 };
