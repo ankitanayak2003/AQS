@@ -1,7 +1,8 @@
+
 """Class academic sections router."""
 
 from typing import List, Optional
-from fastapi import APIRouter, Depends, Query, status
+from fastapi import APIRouter, Depends, Query, status, HTTPException
 from app.models.entities import Section
 from app.repositories import section_repository
 from app.core.dependencies import (
@@ -20,7 +21,28 @@ async def create_section(
     auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
 ):
     """Creates a section record."""
-    created = await section_repository.create(payload.id, payload.model_dump())
+    is_first_year = (
+        (payload.student_year or "").strip().lower() == "first year"
+        or payload.semester <= 2
+    )
+
+    if (
+        is_first_year
+        and payload.department_id is None
+        and not (
+            auth_ctx.is_basic_science_coordinator
+            or auth_ctx.is_admin
+        )
+    ):
+        raise HTTPException(
+            status_code=403,
+            detail="Only the Basic Science Coordinator or institutional administrator can manage common first-year sections.",
+        )
+
+    created = await section_repository.create(
+        payload.id,
+        payload.model_dump()
+    )
     return created
 
 
@@ -35,8 +57,9 @@ async def list_sections(
     offset: int = Query(default=0, ge=0),
     auth_ctx: AuthContext = Depends(get_optional_user_context),
 ):
-    """Lists sections with optional department, academic year, semester, and student_year filters."""
+    """Lists sections with optional filters."""
     filters = {}
+
     if department_id:
         filters["department_id"] = department_id
     if academic_year:
@@ -45,7 +68,12 @@ async def list_sections(
         filters["semester"] = semester
     if student_year:
         filters["student_year"] = student_year
-    return await section_repository.list_all(filters=filters, limit=limit, offset=offset)
+
+    return await section_repository.list_all(
+        filters=filters,
+        limit=limit,
+        offset=offset
+    )
 
 
 @router.get("/{section_id}", response_model=Section)
@@ -55,3 +83,38 @@ async def get_section(
 ):
     """Fetches a section by ID."""
     return await section_repository.get_or_raise(section_id)
+
+
+@router.delete("/{section_id}", status_code=status.HTTP_204_NO_CONTENT)
+async def delete_section(
+    section_id: str,
+    auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
+):
+    """Deletes a section record after coordinator/admin authorization."""
+
+    existing = await section_repository.get_or_raise(section_id)
+
+    is_first_year = (
+        (existing.get("student_year") or "").strip().lower() == "first year"
+        or int(existing.get("semester") or 0) <= 2
+    )
+
+    if is_first_year and existing.get("department_id") is None:
+        if not (
+            auth_ctx.is_basic_science_coordinator
+            or auth_ctx.is_admin
+        ):
+            raise HTTPException(
+                status_code=403,
+                detail="Only the Basic Science Coordinator or institutional administrator can manage common first-year sections.",
+            )
+    else:
+        from app.core.dependencies import check_department_access
+
+        if not auth_ctx.is_admin:
+            check_department_access(
+                auth_ctx,
+                existing.get("department_id")
+            )
+
+    await section_repository.delete(section_id)

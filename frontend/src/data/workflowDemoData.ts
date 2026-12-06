@@ -1,3 +1,4 @@
+
 /**
  * AQS Workflow Demo Data Models & Initial State Placeholders
  * All mock/dummy records have been removed.
@@ -29,13 +30,12 @@ import {
 } from '../types/workflow';
 
 export const DEAN_DEPARTMENTS = [
-  { code: 'DS', name: 'Data Science' },
-  { code: 'ML', name: 'Machine Learning' },
-  { code: 'CSE', name: 'Computer Science & Engineering' },
-  { code: 'EC', name: 'Electronics & Communication' },
-  { code: 'MECH', name: 'Mechanical' },
-  { code: 'CIVIL', name: 'Civil' },
-  { code: 'First Year', name: 'First Year' },
+  { code: 'CSE', name: 'Computer Science and Engineering' },
+  { code: 'AIDS', name: 'Artificial Intelligence and Data Science' },
+  { code: 'AIML', name: 'Artificial Intelligence and Machine Learning' },
+  { code: 'ECE', name: 'Electronics and Communication Engineering' },
+  { code: 'MECH', name: 'Mechanical Engineering' },
+  { code: 'First Year', name: 'First Year (Common Across Departments)' },
 ];
 
 export const REGISTERED_FACULTY_NAMES: string[] = [];

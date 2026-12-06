@@ -2,7 +2,6 @@ import React, { useState } from 'react';
 import {
   Sliders,
   CheckCircle2,
-  BookOpen,
   Edit3,
   X,
   Plus,
@@ -81,9 +80,7 @@ export const FacultyWorkloadPreferencesView: React.FC = () => {
             <h2 className="font-headline text-xl sm:text-2xl font-semibold text-primary">
               Faculty Workload &amp; Subject Preferences
             </h2>
-            <p className="text-xs text-ink-muted mt-0.5 leading-relaxed">
-              Verify compliance with VTU/AICTE weekly workload norms, review Basic Science commitments, and finalize 3-tier subject preferences.
-            </p>
+            
           </div>
 
           {/* Sub-tab Navigation */}
@@ -417,17 +414,7 @@ export const FacultyWorkloadPreferencesView: React.FC = () => {
       {/* VIEW 2: FACULTY SUBJECT PREFERENCES */}
       {activeSubTab === 'preferences' && (
         <div className="space-y-4">
-          <div className="p-3 bg-canvas-muted rounded-card border border-border-beige text-xs flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <BookOpen className="w-4 h-4 text-primary flex-shrink-0" />
-              <span>
-                Review faculty 3-tier subject preferences (Priority 1, 2, 3) and authorize HOD/Coordinator-finalized allocations.
-              </span>
-            </div>
-            <span className="text-[10px] font-mono px-2 py-0.5 bg-primary text-white rounded font-bold uppercase tracking-wider">
-              {departmentFaculty.length} Faculty Records
-            </span>
-          </div>
+        
 
           <div className="space-y-3">
             {departmentFaculty.map((fac) => {
@@ -585,9 +572,7 @@ export const FacultyWorkloadPreferencesView: React.FC = () => {
               </button>
             </div>
 
-            <p className="text-xs text-ink-muted">
-              Confirm or modify approved subjects for this faculty member. These ratified preferences will guide the automatic Timetable Generation engine.
-            </p>
+
 
             <div className="space-y-2 max-h-72 overflow-y-auto pr-1">
               {draftFinalized.map((item, idx) => (

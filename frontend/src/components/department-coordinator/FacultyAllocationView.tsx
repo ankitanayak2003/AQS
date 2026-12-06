@@ -194,9 +194,7 @@ export const FacultyAllocationView: React.FC = () => {
             <h2 className="font-headline text-xl sm:text-2xl font-semibold text-primary">
               Faculty Allocation &amp; Access Control
             </h2>
-            <p className="text-xs text-ink-muted mt-0.5 leading-relaxed">
-              Maintain department faculty records, assign login credentials, verify teaching year eligibility (2nd, 3rd &amp; 4th Year), and control account status.
-            </p>
+
           </div>
 
           <button
@@ -528,7 +526,7 @@ export const FacultyAllocationView: React.FC = () => {
 
               <div>
                 <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-muted mb-1 font-semibold">
-                  Eligible Teaching Years * (1st Year coordinated by Basic Science)
+                  Eligible Teaching Years * 
                 </label>
                 <div className="flex flex-wrap gap-2 pt-1">
                   {TEACHING_YEARS.map((year) => {

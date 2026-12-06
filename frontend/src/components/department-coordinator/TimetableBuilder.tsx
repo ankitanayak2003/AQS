@@ -114,9 +114,7 @@ export const TimetableBuilder: React.FC = () => {
             <h2 className="font-headline text-2xl sm:text-3xl font-semibold text-primary">
               Visual Timetable Builder &amp; Slot Assigner
             </h2>
-            <p className="text-xs text-ink-muted mt-1 max-w-xl leading-relaxed">
-              Click any open period cell to assign lectures, laboratories, or electives. Locked institutional assignments are highlighted and protected from editing.
-            </p>
+            
           </div>
 
           <div className="flex items-center gap-2">

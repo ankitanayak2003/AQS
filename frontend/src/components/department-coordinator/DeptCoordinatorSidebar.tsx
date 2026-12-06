@@ -9,7 +9,6 @@ import {
   X,
   ChevronLeft,
   ChevronRight,
-  ShieldCheck,
 } from 'lucide-react';
 import smvitmLogo from '../../assets/smvitm_logo.webp';
 
@@ -158,20 +157,8 @@ export const DeptCoordinatorSidebar: React.FC<DeptCoordinatorSidebarProps> = ({
             </div>
           </div>
 
-          {/* Department Role Badge */}
-          {!isCollapsed && (
-            <div className="mx-3 mt-3 px-3 py-2 bg-primary/5 rounded-card border border-primary/15 flex items-center gap-2">
-              <ShieldCheck className="w-3.5 h-3.5 text-primary flex-shrink-0" />
-              <div className="min-w-0">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-primary font-bold block truncate">
-                  Dept Coordinator Module
-                </span>
-                <span className="text-[10px] text-ink-muted block truncate">
-                  Artificial Intelligence & Data Science
-                </span>
-              </div>
-            </div>
-          )}
+          
+          
 
           {/* Navigation Links */}
           <nav aria-label="Main Navigation" className="p-3 space-y-1">

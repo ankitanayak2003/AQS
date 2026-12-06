@@ -10,7 +10,6 @@ import {
   Sparkles,
   RotateCcw,
   UserMinus,
-  Inbox,
 } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
 import { BasicScienceSubject } from '../../data/workflowDemoData';
@@ -84,7 +83,7 @@ const CycleAllocationSection: React.FC<CycleSectionProps> = ({
     setSubjectType(newType);
     if (newType === 'Practical') {
       setLtp('0:0:2');
-      setCredits('1.5');
+      setCredits('1');
     } else if (newType === 'Integrated') {
       setLtp('3:0:2');
       setCredits('4');
@@ -127,20 +126,11 @@ const CycleAllocationSection: React.FC<CycleSectionProps> = ({
   };
 
   const allocatedSubjects = React.useMemo(() => {
-    return subjects.filter((s) => s.facultyNames && s.facultyNames.length > 0);
-  }, [subjects]);
-
-  const unallocatedSubjects = React.useMemo(() => {
-    return subjects.filter((s) => !s.facultyNames || s.facultyNames.length === 0);
+    return subjects;
   }, [subjects]);
 
   const handleDeallocate = (id: string) => {
     onUpdateSubject(id, { facultyNames: [] });
-  };
-
-  const handleQuickAllocate = (id: string, facultyName: string) => {
-    if (!facultyName) return;
-    onUpdateSubject(id, { facultyNames: [facultyName], numFaculty: 1 });
   };
 
   const handleEditClick = (subject: BasicScienceSubject) => {
@@ -185,11 +175,32 @@ const CycleAllocationSection: React.FC<CycleSectionProps> = ({
       return;
     }
 
-    const assigned = facultySelections.filter((f) => f && f.trim().length > 0);
-    if (assigned.length === 0) {
-      setErrorMsg('Please assign at least one faculty member.');
-      return;
-    }
+    const assigned = facultySelections
+  .map((f) => f.trim())
+  .filter((f) => f.length > 0);
+
+if (assigned.length === 0) {
+  setErrorMsg('Please assign at least one faculty member.');
+  return;
+}
+
+const registeredFaculty = [
+  ...basicScienceNames,
+  ...otherDepartmentNames,
+];
+
+const invalidFaculty = assigned.filter(
+  (name) => !registeredFaculty.some(
+    (faculty) => faculty.toLowerCase() === name.toLowerCase()
+  )
+);
+
+if (invalidFaculty.length > 0) {
+  setErrorMsg(
+    `Please select registered faculty only. Invalid: ${invalidFaculty.join(', ')}`
+  );
+  return;
+}
 
     const cleanCode = subjectCode.trim() ? subjectCode.trim().toUpperCase() : '';
 
@@ -246,7 +257,7 @@ const CycleAllocationSection: React.FC<CycleSectionProps> = ({
   const CycleIcon = cycle === 'Physics' ? Atom : FlaskConical;
 
   return (
-    <div className="bg-surface rounded-card border border-border-beige shadow-crisp p-4 sm:p-5 space-y-4">
+     <div className="bg-surface rounded-card border border-border-beige shadow-crisp p-4 sm:p-5 space-y-4">
       {/* Section Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-border-beige">
         <div className="flex items-center gap-2.5">
@@ -370,13 +381,13 @@ const CycleAllocationSection: React.FC<CycleSectionProps> = ({
             <label className="block text-[11px] font-mono uppercase tracking-wider text-ink-muted mb-1 font-semibold">
               Credits <span className="text-primary">*</span>
             </label>
-            <input
-              type="text"
-              value={credits}
+            <select
+              value={String(credits) === '1.5' ? '1' : String(credits)}
               onChange={(e) => setCredits(e.target.value)}
-              placeholder="e.g. 3"
               className="w-full px-3 py-1.5 text-xs bg-canvas rounded border border-border-beige text-ink font-mono focus:outline-none focus:border-primary"
-            />
+              >
+               {['4', '3', '2', '1', '0'].map((credit) => <option key={credit} value={credit}>{credit}</option>)}
+            </select>
           </div>
 
           {/* Number of Faculty */}
@@ -414,31 +425,16 @@ const CycleAllocationSection: React.FC<CycleSectionProps> = ({
                 <label className="block text-[10px] font-mono text-ink-muted font-medium">
                   Faculty {idx + 1}
                 </label>
-                <select
+                <input
+                  list={`basic-science-faculty-options-${idx}`}
                   value={selected}
                   onChange={(e) => handleFacultySelectChange(idx, e.target.value)}
+                  placeholder="Type faculty name to search"
                   className="w-full px-2.5 py-1.5 text-xs bg-surface rounded border border-border-beige text-ink font-medium focus:outline-none focus:border-primary"
-                >
-                  <option value="">Select Faculty...</option>
-                  {basicScienceNames.length > 0 && (
-                    <optgroup label="Basic Science Faculty">
-                      {basicScienceNames.map((fn) => (
-                        <option key={fn} value={fn}>
-                          {fn}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                  {otherDepartmentNames.length > 0 && (
-                    <optgroup label="Faculty from Other Departments">
-                      {otherDepartmentNames.map((fn) => (
-                        <option key={fn} value={fn}>
-                          {fn}
-                        </option>
-                      ))}
-                    </optgroup>
-                  )}
-                </select>
+                />
+                <datalist id={`basic-science-faculty-options-${idx}`}>
+                  {[...basicScienceNames, ...otherDepartmentNames].map((fn) => <option key={fn} value={fn} />)}
+                </datalist>
               </div>
             ))}
           </div>
@@ -481,7 +477,7 @@ const CycleAllocationSection: React.FC<CycleSectionProps> = ({
 
         {allocatedSubjects.length === 0 ? (
           <div className="p-4 bg-canvas-muted rounded text-xs text-ink-muted text-center border border-dashed border-border-beige">
-            No allocated subjects found for {cycle} Cycle. Assign faculty to courses in the Subject Tray below or add new subjects.
+            No subjects found for {cycle} Cycle. Add subjects using the form above.
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -501,11 +497,9 @@ const CycleAllocationSection: React.FC<CycleSectionProps> = ({
                         {sub.type}
                       </span>
                     )}
-                    {sub.code && (
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-canvas-muted text-ink-muted font-medium">
-                        {sub.type}
-                      </span>
-                    )}
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-canvas-muted text-ink-muted font-medium">
+                      {sub.type}
+                    </span>
                   </div>
                   <h4 className="font-medium text-ink mt-1.5 leading-snug line-clamp-2" title={sub.name}>
                     {sub.name}
@@ -516,20 +510,25 @@ const CycleAllocationSection: React.FC<CycleSectionProps> = ({
                     <span>Credits: {sub.credits !== undefined ? sub.credits : (sub.type === 'Practical' ? 1.5 : sub.type === 'Integrated' ? 4 : 3)}</span>
                   </div>
                 </div>
-
-                <div className="pt-2 border-t border-border-subtle space-y-1 text-[11px]">
+               <div className="pt-2 border-t border-border-subtle space-y-1 text-[11px]">
                   <span className="text-ink-muted font-mono text-[10px] uppercase block">
                     Faculty Assigned:
                   </span>
                   <div className="flex flex-wrap gap-1">
-                    {sub.facultyNames.map((fn) => (
-                      <span
-                        key={fn}
-                        className="px-1.5 py-0.5 bg-canvas-paper rounded border border-border-subtle font-mono text-[10px] text-ink font-medium"
-                      >
-                        {fn}
+                    {sub.facultyNames && sub.facultyNames.length > 0 ? (
+                      sub.facultyNames.map((fn) => (
+                        <span
+                          key={fn}
+                          className="px-1.5 py-0.5 bg-canvas-paper rounded border border-border-subtle font-mono text-[10px] text-ink font-medium"
+                        >
+                          {fn}
+                        </span>
+                      ))
+                    ) : (
+                      <span className="text-[10px] text-amber-700 font-mono italic">
+                        Unassigned (Click edit to assign faculty)
                       </span>
-                    ))}
+                    )}
                   </div>
                 </div>
 
@@ -538,7 +537,7 @@ const CycleAllocationSection: React.FC<CycleSectionProps> = ({
                     type="button"
                     onClick={() => handleDeallocate(sub.id)}
                     className="p-1 text-ink-muted hover:text-amber-600 transition-colors"
-                    title={`Deallocate ${sub.name} (Return to Subject Tray)`}
+                    title={`Clear faculty assignment for ${sub.name}`}
                   >
                     <UserMinus className="w-3.5 h-3.5" />
                   </button>
@@ -558,114 +557,6 @@ const CycleAllocationSection: React.FC<CycleSectionProps> = ({
                   >
                     <Trash2 className="w-3.5 h-3.5" />
                   </button>
-                </div>
-              </div>
-            ))}
-          </div>
-        )}
-      </div>
-
-      {/* Subject Tray: Unallocated Courses for Cycle */}
-      <div className="bg-surface rounded-card border border-border-beige shadow-crisp p-3.5 space-y-3">
-        <div className="flex items-center justify-between pb-2 border-b border-border-beige">
-          <div className="flex items-center gap-2">
-            <Inbox className="w-4 h-4 text-primary" />
-            <h3 className="font-headline text-sm font-semibold text-primary">
-              Subject Tray — Unallocated Courses ({cycle} Cycle)
-            </h3>
-          </div>
-          <span className="text-[10px] font-mono text-ink-muted">
-            {unallocatedSubjects.length} Courses Available in Tray
-          </span>
-        </div>
-
-        {unallocatedSubjects.length === 0 ? (
-          <div className="p-4 bg-canvas-muted rounded text-xs text-ink-muted text-center border border-dashed border-border-beige">
-            All curriculum subjects for {cycle} Cycle are currently allocated to faculty.
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {unallocatedSubjects.map((sub) => (
-              <div
-                key={sub.id}
-                className="p-3 bg-canvas-paper rounded border border-border-beige hover:border-primary shadow-crisp-sm flex flex-col justify-between transition-all space-y-2 text-xs"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    {sub.code ? (
-                      <span className="font-mono font-bold text-primary text-xs bg-primary-subtle px-2 py-0.5 rounded">
-                        {sub.code}
-                      </span>
-                    ) : (
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-canvas-muted text-ink-muted font-medium">
-                        {sub.type}
-                      </span>
-                    )}
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-canvas-muted text-ink-muted font-medium">
-                      {sub.type}
-                    </span>
-                  </div>
-                  <h4 className="font-semibold text-ink mt-1.5 leading-snug line-clamp-2" title={sub.name}>
-                    {sub.name}
-                  </h4>
-                  <div className="flex items-center gap-2 mt-1 text-[10px] font-mono text-ink-muted">
-                    <span>L:T:P: {sub.ltp || (sub.type === 'Practical' ? '0:0:2' : sub.type === 'Integrated' ? '3:0:2' : '3:0:0')}</span>
-                    <span>•</span>
-                    <span>Credits: {sub.credits !== undefined ? sub.credits : (sub.type === 'Practical' ? 1.5 : sub.type === 'Integrated' ? 4 : 3)}</span>
-                  </div>
-                </div>
-
-                <div className="pt-2 border-t border-border-subtle space-y-1.5">
-                  <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-light">
-                    Allocate to Faculty:
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <select
-                      value=""
-                      onChange={(e) => {
-                        if (e.target.value) {
-                          handleQuickAllocate(sub.id, e.target.value);
-                        }
-                      }}
-                      className="w-full px-2 py-1 text-xs bg-canvas rounded border border-border-beige text-ink font-semibold focus:outline-none focus:border-primary"
-                    >
-                      <option value="">Select Faculty to Allocate...</option>
-                      {basicScienceNames.length > 0 && (
-                        <optgroup label="Basic Science Faculty">
-                          {basicScienceNames.map((fn) => (
-                            <option key={fn} value={fn}>
-                              {fn}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                      {otherDepartmentNames.length > 0 && (
-                        <optgroup label="Faculty from Other Departments">
-                          {otherDepartmentNames.map((fn) => (
-                            <option key={fn} value={fn}>
-                              {fn}
-                            </option>
-                          ))}
-                        </optgroup>
-                      )}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => handleEditClick(sub)}
-                      className="p-1 text-ink-muted hover:text-primary rounded hover:bg-canvas transition-colors flex-shrink-0"
-                      title="Edit Subject"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(sub.id, sub.code || sub.name)}
-                      className="p-1 text-ink-muted hover:text-rose-600 rounded hover:bg-canvas transition-colors flex-shrink-0"
-                      title="Delete Subject"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
                 </div>
               </div>
             ))}
@@ -714,7 +605,6 @@ const CycleAllocationSection: React.FC<CycleSectionProps> = ({
           placeholder="Describe your preferred timetable arrangements here. For example: Prefer morning periods for practical sessions, avoid consecutive difficult subjects, keep laboratory sessions together, or avoid scheduling a particular subject immediately after lunch."
           className="w-full p-2.5 text-xs bg-canvas rounded border border-border-beige text-ink placeholder:text-ink-muted/70 focus:outline-none focus:border-primary resize-y font-sans leading-relaxed"
         />
-
         <div className="flex items-center justify-between pt-1">
           <span className="text-[10px] text-ink-muted">
             Preferences will be interpreted by Gemini during {cycle} timetable generation.
@@ -792,3 +682,7 @@ export const BasicScienceSubjectAllocation: React.FC = () => {
     </div>
   );
 };
+
+
+              
+

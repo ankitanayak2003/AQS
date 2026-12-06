@@ -14,35 +14,29 @@ export const CoordinatorClashValidation: React.FC = () => {
     {
       id: 'teacher-conflict',
       title: 'Teacher Double-Booking Solver',
-      desc: 'Validates that no department faculty is scheduled to teach two different sections during the same period.',
-      status: 'Clean (0 Conflicts)',
       icon: Users,
     },
     {
       id: 'room-conflict',
       title: 'Classroom & Computing Lab Occupancy',
-      desc: 'Checks that LH-201, LH-302, and AI Computing Labs 1 & 2 are never assigned to simultaneous classes.',
       status: 'Clean (0 Conflicts)',
       icon: Building,
     },
     {
       id: 'workload-quota',
       title: 'AICTE Faculty Workload Quotas',
-      desc: 'Verifies that no faculty exceeds 20 weekly contact hours (Professors: 14-16h, Assoc/Asst: 16-20h).',
       status: 'Within Norms',
       icon: Scale,
     },
     {
       id: 'institutional-lock',
       title: 'Dean Institutional Slot Protection',
-      desc: 'Guarantees that Placement (Friday P5-P7), NSS (Thursday P6-P7), and Open Electives (Wed P4-P5) are preserved.',
       status: 'Protected & Compliant',
       icon: Lock,
     },
     {
       id: 'basic-science-sync',
       title: 'Basic Science First-Year Separation',
-      desc: 'Confirms that common foundational labs (CAD Lab, Basic Electrical) are unencumbered by department allocations.',
       status: 'Separated Cleanly',
       icon: Layers,
     },
@@ -63,9 +57,6 @@ export const CoordinatorClashValidation: React.FC = () => {
         <h2 className="font-headline text-2xl sm:text-3xl font-semibold text-primary">
           Clash Validation &amp; Constraint Solver
         </h2>
-        <p className="text-xs text-ink-muted mt-1 leading-relaxed">
-          The timetable builder runs constraint verification in real-time. All schedule slots comply with institutional guidelines and faculty availability.
-        </p>
       </div>
 
       <div className="space-y-3">
@@ -82,9 +73,7 @@ export const CoordinatorClashValidation: React.FC = () => {
                 </div>
                 <div>
                   <h4 className="font-semibold text-ink text-sm">{chk.title}</h4>
-                  <p className="text-ink-muted text-[11px] mt-0.5 leading-relaxed">
-                    {chk.desc}
-                  </p>
+
                 </div>
               </div>
 

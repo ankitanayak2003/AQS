@@ -1,7 +1,6 @@
 import React, { useState, useMemo, useRef } from 'react';
 import {
   Users,
-  Layers,
 } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
 import { DeptPlacement } from '../../data/workflowDemoData';
@@ -17,10 +16,17 @@ const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'
 
 export const DeptTimetableViewer: React.FC = () => {
   const {
-    departmentFaculty,
-    deptTimetables,
-    deptSubjects,
-  } = useWorkflow();
+  departmentFaculty,
+  deptTimetables,
+  deptSubjects,
+  departments,
+  activeDepartmentId,
+} = useWorkflow();
+const currentDepartment = departments.find(
+  (dept) => dept.id === activeDepartmentId
+);
+
+const hodName = currentDepartment?.hod?.trim() || '';
 
   // Mode toggle: 'class-wise' | 'faculty-wise' | 'semester-wise'
   const [viewMode, setViewMode] = useState<'class-wise' | 'faculty-wise' | 'semester-wise'>('class-wise');
@@ -146,9 +152,7 @@ export const DeptTimetableViewer: React.FC = () => {
             <h2 className="font-headline text-xl sm:text-2xl font-semibold text-primary">
               Timetable Viewer
             </h2>
-            <p className="text-xs text-ink-muted mt-0.5 leading-relaxed">
-              Examine finalized timetables across Class-wise VTU blueprints, Faculty-wise multi-section schedules, and Semester-wise section comparison views.
-            </p>
+            
           </div>
 
           <div className="flex items-center gap-2 flex-shrink-0">
@@ -282,11 +286,7 @@ export const DeptTimetableViewer: React.FC = () => {
                 ))}
               </select>
             </div>
-            <div className="flex items-center gap-3 pt-4 text-xs">
-              <span className="text-ink-muted">
-                Showing all teaching hours across department sections for <strong>{selectedFaculty?.name}</strong>.
-              </span>
-            </div>
+            
           </div>
         )}
 
@@ -545,21 +545,17 @@ export const DeptTimetableViewer: React.FC = () => {
             </table>
           </div>
 
-          {/* Signatures Footer */}
-          <div className="grid grid-cols-3 gap-4 pt-8 text-center text-xs font-semibold text-ink border-t border-border-subtle mt-4">
-            <div>
-              <span className="block font-bold">Prof. Rajesh Shetty</span>
-              <span className="text-[10px] text-ink-muted">Timetable Coordinator</span>
-            </div>
-            <div>
-              <span className="block font-bold">Dr. Vasudeva</span>
-              <span className="text-[10px] text-ink-muted">Head of Department (AIDS)</span>
-            </div>
-            <div>
-              <span className="block font-bold">Dr. Thirumaleshwara Bhat</span>
-              <span className="text-[10px] text-ink-muted">Principal, SMVITM</span>
-            </div>
-          </div>
+          {/* HOD Signature */}
+<div className="flex justify-center pt-8 text-center text-xs font-semibold text-ink border-t border-border-subtle mt-4">
+  <div className="min-w-[200px]">
+    <span className="block font-bold">
+      {hodName || 'HOD Name Not Available'}
+    </span>
+    <span className="text-[10px] text-ink-muted">
+      Head of Department ({currentDepartment?.code || 'Department'})
+    </span>
+  </div>
+</div>
         </div>
       )}
 
@@ -658,18 +654,7 @@ export const DeptTimetableViewer: React.FC = () => {
       {/* ========================================================================= */}
       {viewMode === 'semester-wise' && (
         <div ref={semesterTimetableRef} className="space-y-4 bg-white p-4 rounded-card">
-          <div className="p-3 bg-canvas-muted rounded-card border border-border-beige text-xs flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <Layers className="w-4 h-4 text-primary" />
-              <span>
-                Comparative view of parallel sections for <strong>{selectedStudentYear}</strong> ({selectedSemester}). Use this to audit load distribution, avoid faculty conflicts, and synchronize lab schedules.
-              </span>
-            </div>
-            <span className="font-mono text-[10px] font-semibold text-primary">
-              Section A &amp; Section B Parallel Review
-            </span>
-          </div>
-
+          
           <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
             {/* Section A Column */}
             <div className="p-3.5 bg-surface rounded-card border border-border-beige shadow-crisp space-y-2">

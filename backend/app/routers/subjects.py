@@ -79,6 +79,7 @@ async def create_subject(
 async def list_subjects(
     department_id: Optional[str] = None,
     semester: Optional[int] = Query(default=None, ge=1, le=8),
+    cycle: Optional[str] = Query(default=None, description="Cycle name, e.g. Physics, Chemistry, Both"),
     subject_type: Optional[SubjectType] = None,
     limit: int = Query(default=1000, ge=1, le=2000),
     offset: int = Query(default=0, ge=0),
@@ -88,6 +89,9 @@ async def list_subjects(
     actual_offset = getattr(offset, "default", offset) if not isinstance(offset, int) else offset
     actual_limit = getattr(limit, "default", limit) if not isinstance(limit, int) else limit
     actual_semester = getattr(semester, "default", semester) if not isinstance(semester, int) and semester is not None else semester
+    actual_cycle = getattr(cycle, "default", cycle) if not isinstance(cycle, str) and cycle is not None else cycle
+    if not isinstance(actual_cycle, str):
+        actual_cycle = None
 
     filters = {}
     is_bs_unscoped = False
@@ -120,7 +124,7 @@ async def list_subjects(
         filters["subject_type"] = subject_type.value
 
     cache_key = None
-    if actual_offset == 0 and not subject_type and not is_bs_unscoped and not is_dept_scoped:
+    if actual_offset == 0 and not subject_type and not actual_cycle and not is_bs_unscoped and not is_dept_scoped:
         effective_dept = filters.get("department_id")
         cache_key = cache_manager.key_subjects_list(
             department_id=effective_dept, semester=actual_semester, scope_role=auth_ctx.role.value
@@ -134,15 +138,32 @@ async def list_subjects(
         all_subs = await subject_repository.list_all(filters={"semester": actual_semester} if actual_semester else None, limit=1000, offset=0)
         results = [
             s for s in all_subs
-            if is_basic_science_subject_doc(s) or (s.get("semester") in (1, 2)) or (s.get("department_id") in BASIC_SCIENCE_DEPARTMENTS)
+            if is_basic_science_subject_doc(s) or (s.get("semester") in (1, 2)) or (s.get("department_id") in BASIC_SCIENCE_DEPARTMENTS) or s.get("cycle") or s.get("cycles")
         ]
         if actual_semester:
             results = [s for s in results if s.get("semester") == actual_semester]
+        if actual_cycle:
+            norm_cycle = actual_cycle.strip().lower()
+            results = [
+                s for s in results
+                if norm_cycle in [str(c).lower() for c in s.get("cycles", [])]
+                or str(s.get("cycle", "")).lower() == norm_cycle
+                or str(s.get("cycle", "")).lower() == "both"
+            ]
         if subject_type:
             results = [s for s in results if s.get("course_type") == subject_type.value or s.get("subject_type") == subject_type.value]
         return results[actual_offset : actual_offset + actual_limit]
 
     results = await subject_repository.list_all(filters=filters, limit=actual_limit, offset=actual_offset)
+
+    if actual_cycle:
+        norm_cycle = actual_cycle.strip().lower()
+        results = [
+            s for s in results
+            if norm_cycle in [str(c).lower() for c in s.get("cycles", [])]
+            or str(s.get("cycle", "")).lower() == norm_cycle
+            or str(s.get("cycle", "")).lower() == "both"
+        ]
 
     if is_dept_scoped and target_dept:
         # Also include subjects that are allotted to this department for curriculum coverage (e.g. Mathematics, Shared CSE, Humanities)

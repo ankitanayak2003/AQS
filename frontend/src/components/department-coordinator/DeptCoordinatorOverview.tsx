@@ -79,9 +79,7 @@ export const DeptCoordinatorOverview: React.FC<DeptCoordinatorOverviewProps> = (
               <h2 className="font-headline text-2xl sm:text-3xl font-semibold text-primary">
                 AI &amp; Data Science Department Timetable Workspace
               </h2>
-              <p className="text-xs text-ink-muted mt-1 max-w-2xl leading-relaxed">
-                Build conflict-free section timetables, map faculty course preferences, balance weekly teaching quotas, and export finalized schedules for official release.
-              </p>
+              
             </div>
 
             <div className="flex items-center gap-3 flex-shrink-0">
@@ -219,9 +217,7 @@ export const DeptCoordinatorOverview: React.FC<DeptCoordinatorOverviewProps> = (
             <h4 className="font-semibold text-ink text-sm mt-1.5">
               Faculty Preference Review
             </h4>
-            <p className="text-ink-muted text-[11px] leading-relaxed mt-0.5">
-              Review course choices submitted by Dr. Ananya Rao, Prof. Sneha Kamath, and department staff with accept/reject state.
-            </p>
+      
           </div>
           <button
             type="button"
@@ -246,9 +242,7 @@ export const DeptCoordinatorOverview: React.FC<DeptCoordinatorOverviewProps> = (
             <h4 className="font-semibold text-ink text-sm mt-1.5">
               Weekly Timetable Builder
             </h4>
-            <p className="text-ink-muted text-[11px] leading-relaxed mt-0.5">
-              Assign theory lectures, lab sessions, and tutorial hours while avoiding clash violations.
-            </p>
+            
           </div>
           <button
             type="button"

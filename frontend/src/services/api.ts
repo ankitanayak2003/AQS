@@ -552,7 +552,18 @@ export const aqsApi = {
     const q = params.toString() ? `?${params.toString()}` : '';
     return apiRequest<any[]>(`/sections${q}`, { role: 'admin' });
   },
+  createSection: (payload: Record<string, any>) =>
+    apiRequest<any>('/sections/', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+      role: 'admin',
+    }),
 
+  deleteSection: (sectionId: string) =>
+    apiRequest<void>(`/sections/${encodeURIComponent(sectionId)}`, {
+      method: 'DELETE',
+      role: 'admin',
+    }),
   // Timetables & CP-SAT Generator
   getTimetables: (departmentId?: string, semester?: number, section?: string) => {
     const params = new URLSearchParams();

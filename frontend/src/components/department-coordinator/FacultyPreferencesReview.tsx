@@ -4,7 +4,6 @@ import {
   XCircle,
   Clock,
   Search,
-  Info,
 } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
 
@@ -39,9 +38,7 @@ export const FacultyPreferencesReview: React.FC = () => {
             <h2 className="font-headline text-2xl sm:text-3xl font-semibold text-primary">
               Review Faculty Subject Preferences
             </h2>
-            <p className="text-xs text-ink-muted mt-1 max-w-xl leading-relaxed">
-              Examine subject preferences and justifications submitted by instructors. Coordinator can accept or reject requests before finalizing allocations.
-            </p>
+            
           </div>
 
           <div className="flex items-center gap-2">
@@ -207,13 +204,6 @@ export const FacultyPreferencesReview: React.FC = () => {
             </div>
           );
         })}
-      </div>
-
-      <div className="p-3.5 bg-canvas-muted rounded-card border border-border-subtle text-xs text-ink-muted flex items-start gap-2.5">
-        <Info className="w-4 h-4 text-primary flex-shrink-0 mt-0.5" />
-        <p className="leading-relaxed">
-          <strong>Academic Transparency:</strong> Faculty preferences represent instructors' preferred choices. Confirmed allocations are reflected in the Subject Allocation Mapping and Timetable Builder.
-        </p>
       </div>
     </div>
   );

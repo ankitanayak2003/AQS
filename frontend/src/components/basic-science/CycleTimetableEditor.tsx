@@ -22,8 +22,6 @@ import { TimetableRoomSelector } from '../common/TimetableRoomSelector';
 import { NaturalLanguageConstraintManager } from '../common/NaturalLanguageConstraintManager';
 import { DownloadPdfButton } from '../common/DownloadPdfButton';
 import { getTimetablePdfFilename } from '../../utils/timetablePdfExport';
-import smvitmLogo from '../../assets/smvitm_logo.webp';
-import sodeLogo from '../../assets/sode_group_logo.png';
 import {
   BasicScienceSubject,
   BasicSciencePlacement,
@@ -1183,64 +1181,8 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
         )}
       </div>
 
-      {/* Dedicated Printable Timetable Container with Header, Grid, and Allocation Table */}
-      <div ref={printableTimetableRef} className="space-y-4 bg-white p-3 sm:p-5 rounded-card border border-border-beige shadow-crisp">
-        {/* Printable Institutional Header */}
-        <div className="pb-3 border-b-2 border-primary space-y-1">
-          <div className="flex items-center justify-between gap-4">
-            <img
-              src={smvitmLogo}
-              alt="SMVITM Logo"
-              className="h-14 sm:h-16 w-auto object-contain flex-shrink-0"
-            />
-            <div className="text-center flex-1 min-w-0">
-              <div className="text-[10px] font-mono uppercase tracking-widest text-ink-light font-semibold">
-                SHRI SODE VADIRAJA MUTT EDUCATION TRUST (R)
-              </div>
-              <h1 className="font-headline text-base sm:text-lg font-bold text-[#530e21] uppercase tracking-tight leading-tight">
-                SHRI MADHWA VADIRAJA INSTITUTE OF TECHNOLOGY &amp; MANAGEMENT
-              </h1>
-              <div className="text-[10px] text-ink-muted">
-                Vishwothama Nagar, Bantakal, Udupi – 574 115, Karnataka
-              </div>
-              <div className="pt-0.5">
-                <h2 className="font-headline text-xs sm:text-sm font-bold text-primary uppercase tracking-wider">
-                  DEPARTMENT OF BASIC SCIENCE &amp; FOUNDATIONAL ENGINEERING
-                </h2>
-                <div className="inline-block mt-0.5 px-2.5 py-0.5 bg-canvas-muted rounded text-[10px] sm:text-[11px] font-mono font-semibold text-primary border border-border-subtle">
-                  CLASS TIMETABLE — ACADEMIC YEAR {selectedAcademicYear} ({cycle.toUpperCase()} CYCLE — {selectedSemester.toUpperCase()})
-                </div>
-              </div>
-            </div>
-            <img
-              src={sodeLogo}
-              alt="Sode Group Logo"
-              className="h-12 sm:h-14 w-auto object-contain flex-shrink-0"
-            />
-          </div>
-
-          <div className="flex flex-wrap items-center justify-center gap-3 text-xs font-mono text-ink-muted pt-1 border-t border-border-subtle/50">
-            <span>Class: <strong>First Year</strong></span>
-            <span>•</span>
-            <span>Cycle: <strong>{cycle}</strong></span>
-            <span>•</span>
-            <span>Section: <strong>{selectedSection}</strong></span>
-            {(() => {
-              const assignedRoom = placements.find((p) => p.room && p.room.trim() && p.room !== 'AB-101' && p.room !== 'AB-103' && p.room !== 'LH-201' && !p.room.toLowerCase().includes('provisional'))?.room;
-              return assignedRoom ? (
-                <>
-                  <span>•</span>
-                  <span>Room: <strong>{assignedRoom}</strong></span>
-                </>
-              ) : null;
-            })()}
-            <span>•</span>
-            <span className="text-emerald-700 font-semibold flex items-center gap-1">
-              <CheckCircle2 className="w-3.5 h-3.5" /> Basic Science Official Timetable
-            </span>
-          </div>
-        </div>
-
+      {/* Timetable Grid & Course Mapping Container */}
+      <div ref={printableTimetableRef} className="space-y-4">
         {/* Timetable Grid Container (Class Timetable DS-3rd sem.docx format) */}
         <div className="bg-surface rounded-card border border-border-beige shadow-crisp overflow-hidden">
         <div className="py-2.5 px-3.5 bg-canvas-muted border-b border-border-beige flex items-center justify-between">

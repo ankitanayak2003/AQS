@@ -790,9 +790,7 @@ export const DeptTimetableEditor: React.FC = () => {
             <h2 className="font-headline text-xl sm:text-2xl font-semibold text-primary">
               Timetable Editor — {selectedStudentYear} ({selectedSection})
             </h2>
-            <p className="text-xs text-ink-muted mt-0.5 leading-relaxed">
-              Design weekly schedules adhering to VTU Table 0 format. Institutional Dean slots are read-only; generate, detect clashes, and publish when verified.
-            </p>
+            
           </div>
 
           {/* Action Buttons Toolbar */}
@@ -1065,9 +1063,7 @@ export const DeptTimetableEditor: React.FC = () => {
               {availableTraySubjects.length} Courses Available
             </span>
           </div>
-          <p className="text-[11px] text-ink-muted">
-            Drag any subject card into an empty period in the timetable below.
-          </p>
+          
         </div>
 
         {availableTraySubjects.length === 0 ? (

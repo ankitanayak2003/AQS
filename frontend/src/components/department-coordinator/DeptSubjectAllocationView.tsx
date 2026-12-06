@@ -18,6 +18,8 @@ import {
 import { useWorkflow } from '../../context/WorkflowContext';
 import { DeptSubjectItem } from '../../data/workflowDemoData';
 import { resolveSectionAllocation } from '../../utils/syncIntegrity';
+import { getDepartmentSectionNames } from '../../utils/departmentConfig';
+import subjectCatalog from '../../data/subjectCatalog.json';
 
 const ACADEMIC_YEARS = ['2026–2027', '2025–2026', '2027–2028'];
 const STUDENT_YEARS = ['Second Year', 'Third Year', 'Fourth Year'];
@@ -29,6 +31,10 @@ const SEMESTER_OPTIONS = [
   { num: 7, year: 'Fourth Year', type: 'Odd Semester', label: 'Semester 7 (4th Year - Odd)' },
   { num: 8, year: 'Fourth Year', type: 'Even Semester', label: 'Semester 8 (4th Year - Even)' },
 ];
+type CatalogSubject = { department: string; semester: number; code: string; name: string; credits: string; courseType: string; elective: boolean };
+const SUBJECT_CATALOG = subjectCatalog as CatalogSubject[];
+const CREDIT_OPTIONS = ['4', '3', '2', '1', '0'];
+
 const COURSE_TYPES = [
   'Theory',
   'Laboratory',
@@ -64,7 +70,11 @@ export const DeptSubjectAllocationView: React.FC = () => {
   const [selectedSection, setSelectedSection] = useState('Section A');
 
   // Dynamic sections
-  const [sections, setSections] = useState<string[]>(['Section A', 'Section B']);
+  const [sections, setSections] = useState<string[]>([]);
+  useEffect(() => {
+    setSections(getDepartmentSectionNames(activeDepartmentCode, selectedStudentYear));
+    setSelectedSection('Section A');
+  }, [activeDepartmentCode, selectedStudentYear]);
   const [showAddSectionModal, setShowAddSectionModal] = useState(false);
   const [newSectionName, setNewSectionName] = useState('');
 
@@ -98,6 +108,7 @@ export const DeptSubjectAllocationView: React.FC = () => {
   const [formCredits, setFormCredits] = useState<string | number>('3');
   const [formFaculty, setFormFaculty] = useState<string>('');
   const [formError, setFormError] = useState('');
+  const [selectedCatalogSubjectId, setSelectedCatalogSubjectId] = useState('');
 
   // Active faculty eligible for this student year
   const eligibleFaculty = useMemo(() => {
@@ -134,6 +145,29 @@ export const DeptSubjectAllocationView: React.FC = () => {
     return 3;
   }, [selectedStudentYear, selectedSemester]);
 
+  const catalogDepartment = (activeDepartmentCode || '').toUpperCase().replace(/[^A-Z]/g, '');
+  const catalogOptions = useMemo(() => {
+    const departmentKey = catalogDepartment === 'AIDS' ? 'AIDS' : catalogDepartment === 'AIML' ? 'AIML' : catalogDepartment;
+    return SUBJECT_CATALOG.filter((subject) => subject.department === departmentKey && subject.semester === selectedSemesterNum);
+  }, [catalogDepartment, selectedSemesterNum]);
+
+  const handleCatalogSubjectChange = (code: string) => {
+    const selected = catalogOptions.find((subject) => subject.code === code);
+    if (!selected) {
+      setFormCode('');
+      return;
+    }
+    setFormCode(selected.code);
+    setFormTitle(selected.name);
+    const type = selected.courseType.toUpperCase();
+    if (type.includes('IPCC')) handleTypeChange('Integrated');
+    else if (type.includes('PCCL') || type.includes('LAB')) handleTypeChange('Laboratory');
+    else if (type.includes('PEC')) handleTypeChange('Professional Elective');
+    else if (type.includes('OEC') || type.includes('POEC')) handleTypeChange('Open Elective');
+    else handleTypeChange('Theory');
+    if (CREDIT_OPTIONS.includes(selected.credits)) setFormCredits(selected.credits);
+  };
+
   const handleSemesterOptionChange = (num: number) => {
     const opt = SEMESTER_OPTIONS.find((o) => o.num === num);
     if (opt) {
@@ -165,6 +199,36 @@ export const DeptSubjectAllocationView: React.FC = () => {
       }));
   }, [activeDepartmentId, deptSubjects, subjectAllocations, selectedAcademicYear, selectedStudentYear, selectedSemester, selectedSection, selectedSemesterNum]);
 
+  // Select an existing saved subject to edit its catalogue details
+  const handleCatalogSubjectSelect = (subjectId: string) => {
+    if (!subjectId) {
+      handleCancelEdit();
+      return;
+    }
+
+    const subject = filteredSubjects.find((s) => s.id === subjectId);
+    if (!subject) return;
+
+    setSelectedCatalogSubjectId(subject.id);
+    setEditingSubjectId(subject.id);
+    setFormTitle(subject.courseTitle);
+    setFormCode(subject.courseCode || '');
+    setFormLtp(
+      subject.ltp ||
+        (subject.type?.toLowerCase().includes('lab') ? '0:0:2' : '3:0:0')
+    );
+    setFormType(subject.type || 'Theory');
+    setFormCredits(
+      String(Number(subject.credits) === 1.5 ? 1 : subject.credits ?? 3)
+    );
+    setFormFaculty(
+      subject.assignedFaculty && subject.assignedFaculty !== 'Unassigned'
+        ? subject.assignedFaculty
+        : eligibleFaculty[0]?.name || ''
+    );
+    setFormError('');
+  };
+
   // Synchronized Allocated Table vs Unallocated Subject Tray
   const allocatedSubjects = useMemo(() => {
     return filteredSubjects.filter(
@@ -183,7 +247,7 @@ export const DeptSubjectAllocationView: React.FC = () => {
     setFormType(newType);
     if (newType.toLowerCase().includes('lab')) {
       setFormLtp('0:0:2');
-      setFormCredits('1.5');
+      setFormCredits('1');
     } else if (newType.toLowerCase().includes('integrated')) {
       setFormLtp('3:0:2');
       setFormCredits('4');
@@ -191,7 +255,7 @@ export const DeptSubjectAllocationView: React.FC = () => {
       setFormLtp('3:0:0');
       setFormCredits('3');
     }
-  };
+    };
 
   // Handle Save / Add / Update Subject
   const handleSaveSubject = async (e: React.FormEvent) => {
@@ -208,8 +272,8 @@ export const DeptSubjectAllocationView: React.FC = () => {
       setFormError('Credits value is required.');
       return;
     }
-    if (!formFaculty.trim()) {
-      setFormError('Please select a faculty member.');
+    if (!eligibleFaculty.some((faculty) => faculty.name === formFaculty.trim())) {
+      setFormError('Please type and select a registered active faculty member from the suggestions.');
       return;
     }
 
@@ -286,6 +350,7 @@ export const DeptSubjectAllocationView: React.FC = () => {
       setFormType('Theory');
       setFormLtp('3:0:0');
       setFormCredits('3');
+      setSelectedCatalogSubjectId('');
       setFormError('');
       setTimeout(() => {
         if (isMountedRef.current) setNotificationMsg(null);
@@ -302,6 +367,7 @@ export const DeptSubjectAllocationView: React.FC = () => {
   };
 
   const handleEditSubject = (sub: DeptSubjectItem) => {
+    setSelectedCatalogSubjectId(sub.id);
     setEditingSubjectId(sub.id);
     setFormTitle(sub.courseTitle);
     setFormCode(sub.courseCode || '');
@@ -309,16 +375,17 @@ export const DeptSubjectAllocationView: React.FC = () => {
     setFormType(sub.type || 'Theory');
     setFormCredits(
       sub.credits !== undefined && sub.credits !== null
-        ? sub.credits
+        ? (String(sub.credits) === '1.5' ? '1' : String(sub.credits))
         : sub.type?.toLowerCase().includes('lab')
-        ? 1.5
-        : 3
+        ? '1'
+        : '3'
     );
     setFormFaculty(sub.assignedFaculty || '');
     setFormError('');
   };
 
   const handleCancelEdit = () => {
+    setSelectedCatalogSubjectId('');
     setEditingSubjectId(null);
     setFormTitle('');
     setFormCode('');
@@ -486,9 +553,7 @@ export const DeptSubjectAllocationView: React.FC = () => {
                 </span>
               </div>
             )}
-            <p className="text-xs text-ink-muted mt-0.5 leading-relaxed">
-              Define departmental subjects and assign faculty per student year and section. Run constraint-aware auto-allocation or override manually with live preference indicators.
-            </p>
+            
           </div>
 
           <button
@@ -640,6 +705,44 @@ export const DeptSubjectAllocationView: React.FC = () => {
         )}
 
         <form onSubmit={handleSaveSubject} className="space-y-3">
+          <div className="rounded border border-border-beige bg-canvas-paper p-2.5">
+            <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-muted mb-1 font-semibold">
+              Select Existing Saved Subject to Edit
+            </label>
+            <select
+              value={selectedCatalogSubjectId}
+              onChange={(e) => handleCatalogSubjectSelect(e.target.value)}
+              disabled={!canPersistToBackend || isSaving}
+              className="w-full px-2.5 py-2 text-xs bg-canvas rounded border border-border-beige text-ink font-semibold focus:outline-none focus:border-primary"
+            >
+              <option value="">Add a New Subject</option>
+              {filteredSubjects.map((subject) => (
+                <option key={subject.id} value={subject.id}>
+                  {subject.courseCode ? `${subject.courseCode} — ` : ''}
+                  {subject.courseTitle} ({subject.type})
+                </option>
+              ))}
+            </select>
+            
+          </div>
+          <div className="rounded border border-border-beige bg-canvas-paper p-2.5">
+            <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-muted mb-1 font-semibold">
+              Select Subject from {activeDepartmentCode || 'Department'} — Semester {selectedSemesterNum}
+            </label>
+            <select
+              value={catalogOptions.some((subject) => subject.code === formCode) ? formCode : ''}
+              onChange={(e) => handleCatalogSubjectChange(e.target.value)}
+              className="w-full px-2.5 py-2 text-xs bg-canvas rounded border border-border-beige text-ink font-semibold focus:outline-none focus:border-primary"
+            >
+              <option value="">Choose a subject (or enter a custom subject below)</option>
+              {catalogOptions.map((subject) => (
+                <option key={`${subject.semester}-${subject.code}`} value={subject.code}>
+                  {subject.name} — {subject.code}{subject.elective ? ' (Elective)' : ''}
+                </option>
+              ))}
+                       </select>
+          </div>
+
           <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-2.5">
             {/* Field 1: Subject Name / Course Name (Required) */}
             <div className="lg:col-span-2">
@@ -709,17 +812,14 @@ export const DeptSubjectAllocationView: React.FC = () => {
               <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-muted mb-0.5 font-semibold">
                 Credits <span className="text-crimson">*</span>
               </label>
-              <input
-                type="number"
-                step="0.5"
-                min="0"
-                max="10"
-                value={formCredits}
+              <select
+                value={String(formCredits)}
                 onChange={(e) => setFormCredits(e.target.value)}
-                placeholder="e.g. 3"
                 className="w-full px-2.5 py-1.5 text-xs bg-canvas rounded border border-border-beige text-ink font-mono font-semibold focus:outline-none focus:border-primary"
                 required
-              />
+              >
+                {CREDIT_OPTIONS.map((credit) => <option key={credit} value={credit}>{credit}</option>)}
+              </select>
             </div>
           </div>
 
@@ -729,20 +829,19 @@ export const DeptSubjectAllocationView: React.FC = () => {
               <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-muted mb-0.5 font-semibold">
                 Name of Faculty Member <span className="text-crimson">*</span>
               </label>
-              <select
+              <input
+                list="department-faculty-options"
                 value={formFaculty}
                 onChange={(e) => setFormFaculty(e.target.value)}
+                placeholder="Type to search faculty name"
                 className="w-full px-2.5 py-1.5 text-xs bg-canvas rounded border border-border-beige text-ink font-semibold focus:outline-none focus:border-primary"
                 required
-              >
-                {departmentFaculty
-                  .filter((f) => f.accountStatus === 'Active')
-                  .map((fac) => (
-                    <option key={fac.id} value={fac.name}>
-                      {fac.name} ({fac.designation} — {fac.department})
-                    </option>
-                  ))}
-              </select>
+              />
+              <datalist id="department-faculty-options">
+                {departmentFaculty.filter((f) => f.accountStatus === 'Active').map((fac) => (
+                  <option key={fac.id} value={fac.name}>{fac.designation} — {fac.department}</option>
+                ))}
+              </datalist>
             </div>
 
             <div className="flex items-center gap-2">

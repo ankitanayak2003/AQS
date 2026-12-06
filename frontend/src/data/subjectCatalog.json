@@ -1,0 +1,2585 @@
+[
+  {
+    "department": "AIDS",
+    "semester": 3,
+    "code": "25MACC311",
+    "name": "Probability, Distributions and Statistics",
+    "credits": "4",
+    "courseType": "ASC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 4,
+    "code": "25MACC414",
+    "name": "Discrete Mathematics and Optimization Technique",
+    "credits": "4",
+    "courseType": "ASC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 3,
+    "code": "25CSIP320",
+    "name": "Object Oriented Programming with Java",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 4,
+    "code": "25ADIP420",
+    "name": "Design and Analys",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 3,
+    "code": "25CSCC330",
+    "name": "Digital Design & Computer Organization",
+    "credits": "4",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 4,
+    "code": "25ADCC430",
+    "name": "DBMS",
+    "credits": "4",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 3,
+    "code": "25CSCC340",
+    "name": "Operating Systems",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 4,
+    "code": "25ADCC440",
+    "name": "Machine Learning",
+    "credits": "4",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 3,
+    "code": "25CSCC350",
+    "name": "Data Structure and Applications",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 4,
+    "code": "25ADCL450",
+    "name": "Machine Learning Laboratory",
+    "credits": "1",
+    "courseType": "PCCL",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 3,
+    "code": "25CSCL360",
+    "name": "Data Structure Laboratory",
+    "credits": "1",
+    "courseType": "PCCL",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 4,
+    "code": "25ADAE46x",
+    "name": "Ability Enhancement  Course-2",
+    "credits": "1",
+    "courseType": "AEC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 3,
+    "code": "25ADAE372",
+    "name": "Data Analytic with excel",
+    "credits": "1",
+    "courseType": "AEC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 4,
+    "code": "25HUCC471",
+    "name": "Biology for Computer Engineers",
+    "credits": "2",
+    "courseType": "BSC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 3,
+    "code": "25HUSE380",
+    "name": "Community Project (Project Based Learning / Societal Project)",
+    "credits": "1",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 4,
+    "code": "25HUSE480",
+    "name": "Environmental Science Project",
+    "credits": "1",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 3,
+    "code": "25HUNC391",
+    "name": "National Service Scheme",
+    "credits": "0",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 4,
+    "code": "25HUNC410",
+    "name": "National Service Scheme (NS",
+    "credits": "PP",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 3,
+    "code": "25CSSD051",
+    "name": "Computational skill lab",
+    "credits": "1",
+    "courseType": "SEC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 4,
+    "code": "25MANC400",
+    "name": "Mathematics course for Lateral Entry Students-II",
+    "credits": "PP",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 4,
+    "code": "25ADAE461",
+    "name": "Julia",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 4,
+    "code": "25ADAE463",
+    "name": "UI/UX",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 4,
+    "code": "25ADAE462",
+    "name": "R Programming",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 5,
+    "code": "25ADHS510",
+    "name": "Software Engineering And  Project Management",
+    "credits": "3",
+    "courseType": "HSMC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 4,
+    "code": "25ADAE464",
+    "name": "DBMS Laboratory",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 5,
+    "code": "25ADIP520",
+    "name": "Artificial Intelligence",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 5,
+    "code": "25ADPC530",
+    "name": "Theory Of Computation",
+    "credits": "4",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 5,
+    "code": "25ADPC540",
+    "name": "Computer Netwoeks",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADIP610",
+    "name": "Natural Language Processing",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 5,
+    "code": "25ADPE550",
+    "name": "Professinal Elective Course-1",
+    "credits": "3",
+    "courseType": "PEC",
+    "elective": true
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADPC620",
+    "name": "Data Security & Privacy",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 5,
+    "code": "25ADBS560",
+    "name": "Research Methodology And IPR(online)",
+    "credits": "2",
+    "courseType": "BSC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADPC630",
+    "name": "Deep Learning",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 5,
+    "code": "25ADPL570",
+    "name": "Data Visulization Laboratory",
+    "credits": "1",
+    "courseType": "PCCL",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADPC640",
+    "name": "Big Data Analytics",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 5,
+    "code": "25ADSC580",
+    "name": "Hackthon Based Project",
+    "credits": "2",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADPE65X",
+    "name": "Professional Elective Courses-II",
+    "credits": "3",
+    "courseType": "PEC",
+    "elective": true
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADPL660",
+    "name": "Deep Learning Laboratory",
+    "credits": "1",
+    "courseType": "PCCL",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADAE67X",
+    "name": "Ability Enhancement Course Laboratory",
+    "credits": "1",
+    "courseType": "AEC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 5,
+    "code": "25ADPE551",
+    "name": "Data Storage Technique",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADSC680",
+    "name": "Capstone Project - Phase I",
+    "credits": "3",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 5,
+    "code": "25ADPE552",
+    "name": "Image And Video Processing",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADNC690",
+    "name": "Universal Human Value (VTU ONLINE Course)",
+    "credits": "PP",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 5,
+    "code": "25ADPE553",
+    "name": "Multimodal lerning",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 5,
+    "code": "25ADPE554",
+    "name": "Mining Massive Data",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADPE651",
+    "name": "Prompt Engineering",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADPE652",
+    "name": "Artificial Superintelligence",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADIP710",
+    "name": "High Performace Computing Artifical Intelligence",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADPE653",
+    "name": "Internet of Things",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADPE72X",
+    "name": "Professinal Elective Course 3",
+    "credits": "3",
+    "courseType": "PEC",
+    "elective": true
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADPE654",
+    "name": "Software Design Patterns",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADPE73X",
+    "name": "Professinal Elective Course 4",
+    "credits": "3",
+    "courseType": "PEC",
+    "elective": true
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADOE74X",
+    "name": "Open Elective Course-1",
+    "credits": "3",
+    "courseType": "OEC",
+    "elective": true
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADSC750",
+    "name": "Capstone Project Phase -2",
+    "credits": "7",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADAE671",
+    "name": "Advanced Java Programming",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADNC760",
+    "name": "Indian Knowledge System(VTU Online Course)",
+    "credits": "pp",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADAE672",
+    "name": "Object Oriented Modelling using UML",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADAE673",
+    "name": "Front End Web Development using REACT-JS",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 6,
+    "code": "25ADAE674",
+    "name": "Devops",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADPE721",
+    "name": "Agentic Artificial Intelligence",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADPE722",
+    "name": "Edge AI and Federated Lerning",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADPE723",
+    "name": "AI Ethics And Sustainability",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 8,
+    "code": "25ADPE81X",
+    "name": "Professinal Elective Course-5",
+    "credits": "3",
+    "courseType": "PEC",
+    "elective": true
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADPE724",
+    "name": "Feature Engineering",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 8,
+    "code": "25ADOE82X",
+    "name": "open Elective-2",
+    "credits": "3",
+    "courseType": "POEC",
+    "elective": true
+  },
+  {
+    "department": "AIDS",
+    "semester": 8,
+    "code": "25ADSC830",
+    "name": "Intership",
+    "credits": "9",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADPE731",
+    "name": "Explainable Lerning",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADPE732",
+    "name": "Quantum Computing",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADPE733",
+    "name": "IoT Automation",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADPE734",
+    "name": "Satical Machine Lerning For Data Science",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADOE741",
+    "name": "Intoduction to Machine Lerning",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADOE742",
+    "name": "Buisness Intellignce & Analytics",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADOE743",
+    "name": "Exploratory Data Analysis With Python",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 7,
+    "code": "25ADOE744",
+    "name": "Foreign Language(NPTEL/SWAYAM/Online VTU)",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 3,
+    "code": "25MACC311",
+    "name": "Probability, Distributions and Statistics",
+    "credits": "4",
+    "courseType": "ASC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 4,
+    "code": "25MACC414",
+    "name": "Discrete Mathematics and Graph Theory",
+    "credits": "4",
+    "courseType": "ASC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 3,
+    "code": "25CSIP320",
+    "name": "Object Oriented Programming with Java",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 4,
+    "code": "25CSIP420",
+    "name": "DataBase Management System",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 3,
+    "code": "25CSCC330",
+    "name": "Digital Design & Computer Organization",
+    "credits": "4",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 4,
+    "code": "25CSCC430",
+    "name": "Computer Network",
+    "credits": "4",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 3,
+    "code": "25CSCC340",
+    "name": "Operating Systems",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 4,
+    "code": "25ADCC440",
+    "name": "Design and Analysis Algorithms",
+    "credits": "4",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 3,
+    "code": "25CSCC350",
+    "name": "Data Structure and Applications",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 4,
+    "code": "25CSCL450",
+    "name": "Algorithm Laboratory",
+    "credits": "1",
+    "courseType": "PCCL",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 3,
+    "code": "25CSCL360",
+    "name": "Data Structure Laboratory",
+    "credits": "1",
+    "courseType": "PCCL",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 4,
+    "code": "25CSAE46x",
+    "name": "Ability Enhancement course",
+    "credits": "1",
+    "courseType": "AEC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 3,
+    "code": "25CSAE370",
+    "name": "Project Management (with GIT)",
+    "credits": "1",
+    "courseType": "AEC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 4,
+    "code": "25HUCC471",
+    "name": "Biology for Computer Engineers",
+    "credits": "2",
+    "courseType": "BSC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 3,
+    "code": "25HUSE380",
+    "name": "Community Project (Project Based Learning / Societal Project)",
+    "credits": "1",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 4,
+    "code": "25HUSE480",
+    "name": "Enviormental Scince Project",
+    "credits": "1",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 3,
+    "code": "25HUNC391",
+    "name": "National Service Scheme",
+    "credits": "0",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 4,
+    "code": "25HUNC410",
+    "name": "Natinal Service Scheme",
+    "credits": "PP",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 3,
+    "code": "25MANC300",
+    "name": "Mathematics Course for Lateral Entry Students",
+    "credits": "0",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 4,
+    "code": "25MANC400",
+    "name": "Mathematical Course For lateral Entry Students",
+    "credits": "PP",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 3,
+    "code": "25ECSD040",
+    "name": "IIoT and Cloud Skill Lab",
+    "credits": "1",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 4,
+    "code": "25CSAE461",
+    "name": "React",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 5,
+    "code": "25CSPC510",
+    "name": "Software engineering & project management",
+    "credits": "3",
+    "courseType": "HSMC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 4,
+    "code": "25CSAE462",
+    "name": "UI/Ux",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 5,
+    "code": "25CSIP520",
+    "name": "machine learning",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 5,
+    "code": "25CSPC530",
+    "name": "Theory of computation",
+    "credits": "4",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 5,
+    "code": "25CSPC540",
+    "name": "computer vision",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 6,
+    "code": "25CSIP610",
+    "name": "Advanced Java Programming",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 5,
+    "code": "25CSPE55X",
+    "name": "Professinal elective course-1",
+    "credits": "3",
+    "courseType": "PEC",
+    "elective": true
+  },
+  {
+    "department": "CSE",
+    "semester": 6,
+    "code": "25CSPC620",
+    "name": "Cryptography And Network Security",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 5,
+    "code": "25CSBS560",
+    "name": "Research methodology & IPR",
+    "credits": "3",
+    "courseType": "BSC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 6,
+    "code": "25CSPC630",
+    "name": "High Performance Computing",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 5,
+    "code": "25CSPL570",
+    "name": "Web Technology lab",
+    "credits": "1",
+    "courseType": "PCCL",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 6,
+    "code": "25CSPC640",
+    "name": "Internet og Things",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 5,
+    "code": "25CSSC580",
+    "name": "Hackthon Based Project",
+    "credits": "2",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 6,
+    "code": "25CSPE65X",
+    "name": "Professional Elective Courses-II",
+    "credits": "3",
+    "courseType": "PEC",
+    "elective": true
+  },
+  {
+    "department": "CSE",
+    "semester": 6,
+    "code": "25CSPL660",
+    "name": "IoT laboratory",
+    "credits": "1",
+    "courseType": "PCCL",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 6,
+    "code": "25CSAE67X",
+    "name": "Ability Enhancement Course Laboratory",
+    "credits": "1",
+    "courseType": "AEC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 5,
+    "code": "25CSPE551",
+    "name": "Unix System Programming",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 6,
+    "code": "25CSSC680",
+    "name": "Capstone Project - Phase I",
+    "credits": "3",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 5,
+    "code": "25CSPE552",
+    "name": "Distributed Computing",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 6,
+    "code": "25CSNC690",
+    "name": "Universal Human Value (VTU ONLINE Course)",
+    "credits": "PP",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 5,
+    "code": "25CSPE553",
+    "name": "Natural Language Processing",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 6,
+    "code": "25CSPE651",
+    "name": "artifical Intellignce",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 6,
+    "code": "25CSPE652",
+    "name": "Robotic Process Automation with UiPath",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSIP710",
+    "name": "Big Data Analytic",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 6,
+    "code": "25CSPE653",
+    "name": "Compiler Design",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSPE72X",
+    "name": "Professinal Elective Course 3",
+    "credits": "3",
+    "courseType": "PEC",
+    "elective": true
+  },
+  {
+    "department": "CSE",
+    "semester": 6,
+    "code": "25CSPE654",
+    "name": "Modern Computer Architecture",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSPE73X",
+    "name": "Professinal Elective Course 4",
+    "credits": "3",
+    "courseType": "PEC",
+    "elective": true
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSOE74X",
+    "name": "Open Elective Course-1",
+    "credits": "3",
+    "courseType": "OEC",
+    "elective": true
+  },
+  {
+    "department": "CSE",
+    "semester": 6,
+    "code": "25CSAE671",
+    "name": "Full Stack Developmet",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSSC750",
+    "name": "Capstone Project Phase -2",
+    "credits": "7",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 6,
+    "code": "25CSAE672",
+    "name": "Devops",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSNC760",
+    "name": "Indian Knowledge System(VTU Online Course)",
+    "credits": "pp",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 8,
+    "code": "25CSPE81X",
+    "name": "Professinal Elective Course-5",
+    "credits": "3",
+    "courseType": "PEC",
+    "elective": true
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSPE721",
+    "name": "Deep learning",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 8,
+    "code": "25CSOE82X",
+    "name": "open Elective-2",
+    "credits": "3",
+    "courseType": "POEC",
+    "elective": true
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSPE722",
+    "name": "Edge AI  and Federated Learning",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 8,
+    "code": "25CSSC830",
+    "name": "Intership",
+    "credits": "9",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSPE723",
+    "name": "Ethical Hacking",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSPE724",
+    "name": "Operations Research",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSPE731",
+    "name": "Agentic Artificial Intelligence",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSPE732",
+    "name": "Quantum Computing",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSPE733",
+    "name": "Prompt Engineering",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSPE734",
+    "name": "Cloud Computing",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSOE741",
+    "name": "Introduction to Data Structure",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSOE742",
+    "name": "Introduction to Algorithm",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSOE743",
+    "name": "Introduction To Database Systems",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 7,
+    "code": "25CSOE744",
+    "name": "Foreign Language (NPTEL/SWAYAM/online VTU)",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 3,
+    "code": "25MACC311",
+    "name": "Probability, Distributions and Statistics",
+    "credits": "4",
+    "courseType": "ASC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 3,
+    "code": "25CSIP320",
+    "name": "Object Oriented Programming with Java",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 3,
+    "code": "25CSCC330",
+    "name": "Digital Design & Computer Organization",
+    "credits": "4",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 3,
+    "code": "25CSCC340",
+    "name": "Operating Systems",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 3,
+    "code": "25CSCC350",
+    "name": "Data Structure and Applications",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 3,
+    "code": "25CSCL360",
+    "name": "Data Structure Laboratory",
+    "credits": "1",
+    "courseType": "PCCL",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 3,
+    "code": "25ADAE372",
+    "name": "Data Analytic with excel",
+    "credits": "1",
+    "courseType": "AEC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 3,
+    "code": "25HUSE380",
+    "name": "Community Project (Project Based Learning / Societal Project)",
+    "credits": "1",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 3,
+    "code": "25HUNC391",
+    "name": "National Service Scheme",
+    "credits": "0",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 3,
+    "code": "25CSSD051",
+    "name": "Computational skill lab",
+    "credits": "1",
+    "courseType": "SEC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 5,
+    "code": "25AIHS510",
+    "name": "Software Engineering And  Project Management",
+    "credits": "3",
+    "courseType": "HSMC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 5,
+    "code": "25AIIP520",
+    "name": "Artificial Intelligence",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 5,
+    "code": "25AIPC530",
+    "name": "Theory Of Computation",
+    "credits": "4",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 5,
+    "code": "25AIPC540",
+    "name": "Computer Netwoeks",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 5,
+    "code": "25AIPE55X",
+    "name": "Professinal Elective Course-1",
+    "credits": "3",
+    "courseType": "PEC",
+    "elective": true
+  },
+  {
+    "department": "AIML",
+    "semester": 5,
+    "code": "25AIBS560",
+    "name": "Research Methodology And IPR(online)",
+    "credits": "2",
+    "courseType": "BSC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 5,
+    "code": "25AIPL570",
+    "name": "Data Visulization Laboratory",
+    "credits": "1",
+    "courseType": "PCCL",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 5,
+    "code": "25AISC580",
+    "name": "Hackthon Based Project",
+    "credits": "2",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 5,
+    "code": "25AIPE551",
+    "name": "Cloud Computing",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 5,
+    "code": "25AIPE552",
+    "name": "Image And Video Processing",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 5,
+    "code": "25AIPE553",
+    "name": "Prompt Engineering",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 5,
+    "code": "25AIPE554",
+    "name": "Human Centered AI",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIIP710",
+    "name": "High Performace Computing Artifical Intelligence",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIPE72X",
+    "name": "Professinal Elective Course 3",
+    "credits": "3",
+    "courseType": "PEC",
+    "elective": true
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIPE73X",
+    "name": "Professinal Elective Course 4",
+    "credits": "3",
+    "courseType": "PEC",
+    "elective": true
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIOE74X",
+    "name": "Open Elective Course-1",
+    "credits": "3",
+    "courseType": "OEC",
+    "elective": true
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AISC750",
+    "name": "Capstone Project Phase -2",
+    "credits": "7",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AINC760",
+    "name": "Indian Knowledge System(VTU Online Course)",
+    "credits": "pp",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIPE721",
+    "name": "Artificial Intelligence in Buisness",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIPE722",
+    "name": "Edge AI and Federated Lerning",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIPE723",
+    "name": "Reinforcment Learning",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIPE724",
+    "name": "Data Engineering &MLOps",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIPE731",
+    "name": "Agentic Artificial Intelligence",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIPE732",
+    "name": "Quantum Computing",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIPE733",
+    "name": "Social Network Analysis",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIPE734",
+    "name": "Satical Machine Lerning For Data Science",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIOE741",
+    "name": "Intoduction to Cloud Computing",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIOE742",
+    "name": "Explainable AI",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIOE743",
+    "name": "Exploratory Data Analysis With Python",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 7,
+    "code": "25AIOE744",
+    "name": "Foreign Language(NPTEL/SWAYAM/Online VTU)",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 3,
+    "code": "25MACC312",
+    "name": "Trasnform Techniques and Optimization Theory",
+    "credits": "4",
+    "courseType": "ASC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 4,
+    "code": "25MACC412",
+    "name": "Mathematics for Machine Learning",
+    "credits": "3",
+    "courseType": "ASC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 3,
+    "code": "25ECIP320",
+    "name": "DIGITAL System Design using Verilog",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 4,
+    "code": "25ECIP420",
+    "name": "Applied Computer Organization and Microcontrollers",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 3,
+    "code": "25ECCC330",
+    "name": "Network Analysis",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 4,
+    "code": "25ECCC430",
+    "name": "Control Systems",
+    "credits": "4",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 3,
+    "code": "25ECCC340",
+    "name": "Analog Electronics  And Linear Integrated circuits",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 4,
+    "code": "25ECCC440",
+    "name": "Signals and Systems",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 3,
+    "code": "25ECIP340",
+    "name": "Python Programming",
+    "credits": "4",
+    "courseType": "IPCC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 4,
+    "code": "25ECCL450",
+    "name": "Signals and Analog Communications Lab",
+    "credits": "1",
+    "courseType": "PCCL",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 3,
+    "code": "25ECCL250",
+    "name": "Analog Electronics  And Linear Integrated circuits Lab",
+    "credits": "1",
+    "courseType": "PCCL",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 4,
+    "code": "25ECAE46X",
+    "name": "Ability Enhancement Course Laboratory**",
+    "credits": "1",
+    "courseType": "AEC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 3,
+    "code": "25ECA371",
+    "name": "Analog Electronic Circuit Simulation Lab",
+    "credits": "1",
+    "courseType": "AEC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 4,
+    "code": "25HUCC472",
+    "name": "Biology for Electrical and Electronics Engineers",
+    "credits": "2",
+    "courseType": "BSC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 3,
+    "code": "25HUSE380",
+    "name": "Community Project(Project Based Learning)",
+    "credits": "1",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 4,
+    "code": "25HUSE480",
+    "name": "Environmental Science Project",
+    "credits": "1",
+    "courseType": "SDC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 3,
+    "code": "25HUNC391",
+    "name": "National Service scheme(NSS)",
+    "credits": "pp",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 4,
+    "code": "25ECCC490",
+    "name": "Introduction to Analog Communication",
+    "credits": "3",
+    "courseType": "PCC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 3,
+    "code": "25MANC300",
+    "name": "Mathematical Cource For lateral Entry Students",
+    "credits": "pp",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 4,
+    "code": "25HUNC491",
+    "name": "National Service Scheme (NSS)",
+    "credits": "PP",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 4,
+    "code": "25MANC400",
+    "name": "Mathematics course for Lateral Entry Students",
+    "credits": "PP",
+    "courseType": "NCMC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 4,
+    "code": "25ECAE461",
+    "name": "Debugging and Fault Analysis of Analog and Digital Circuits",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 5,
+    "code": "BEC501",
+    "name": "Technological Innovation and management Enterprenurship",
+    "credits": "3",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 4,
+    "code": "25ECAE462",
+    "name": "IOT Lab",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 5,
+    "code": "BEC502",
+    "name": "Digital Signal Processing",
+    "credits": "4",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 4,
+    "code": "25ECAE463",
+    "name": "Basics of Machine Learning Lab",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 5,
+    "code": "BEC503",
+    "name": "Digital Communication",
+    "credits": "4",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 4,
+    "code": "25ECAE464",
+    "name": "Control Systems Lab",
+    "credits": "",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 5,
+    "code": "BECL504",
+    "name": "Digital Communication Lab",
+    "credits": "1",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 5,
+    "code": "BEC515D",
+    "name": "Satellite and optical Communication",
+    "credits": "3",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 5,
+    "code": "BEC586",
+    "name": "Mini Project",
+    "credits": "2",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 5,
+    "code": "BRMK557",
+    "name": "Research Methodology and IPR",
+    "credits": "3",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 5,
+    "code": "BESK508",
+    "name": "Enviornmental Studies",
+    "credits": "2",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 5,
+    "code": "BNSK559",
+    "name": "Natinal Service Scheme(NSS)",
+    "credits": "0",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 7,
+    "code": "BEC701",
+    "name": "Microwave Engineering And Antenna Theory",
+    "credits": "4",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 7,
+    "code": "BEC702",
+    "name": "Computer Network  and Protocols",
+    "credits": "4",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 7,
+    "code": "BEC703",
+    "name": "Wireless Communication System",
+    "credits": "4",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 7,
+    "code": "BEC714A",
+    "name": "Computer Network and Security",
+    "credits": "3",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 7,
+    "code": "BME755A",
+    "name": "Introduction to Non Traditional Machining",
+    "credits": "3",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 7,
+    "code": "BEC786",
+    "name": "Major Project Phase2",
+    "credits": "6",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 7,
+    "code": "BNSK658",
+    "name": "Natinal Service Scheme(NSS)",
+    "credits": "pp",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 5,
+    "code": "BME501",
+    "name": "Industrial Management And Enterprenurship",
+    "credits": "3",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 5,
+    "code": "BME502",
+    "name": "Turbo machine",
+    "credits": "4",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 5,
+    "code": "BME503",
+    "name": "Therory of Machine",
+    "credits": "4",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 5,
+    "code": "BME504L",
+    "name": "CNC Programming and 3D Printing Lab",
+    "credits": "1",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 5,
+    "code": "BME515C",
+    "name": "Supply Chain Managmnet & Introduction to SAP",
+    "credits": "3",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 5,
+    "code": "BME586",
+    "name": "Mini Project",
+    "credits": "2",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 5,
+    "code": "BRMK557",
+    "name": "Research Methodology and IPR",
+    "credits": "3",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 5,
+    "code": "BESK508",
+    "name": "Enviornmental Studies",
+    "credits": "2",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 5,
+    "code": "BNSK559",
+    "name": "Natinal Service Scheme(NSS)",
+    "credits": "0",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 7,
+    "code": "BME701",
+    "name": "Finite Element Methods",
+    "credits": "4",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 7,
+    "code": "BME702",
+    "name": "###",
+    "credits": "4",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 7,
+    "code": "BME703",
+    "name": "Control Engineering",
+    "credits": "4",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 7,
+    "code": "BEC755A",
+    "name": "E-waste Mangment",
+    "credits": "3",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 7,
+    "code": "BME786",
+    "name": "Major Project Phase 2",
+    "credits": "6",
+    "courseType": "",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 1,
+    "code": "25MACC111",
+    "name": "Applied mathematics for cse stream",
+    "credits": "4",
+    "courseType": "ASC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 1,
+    "code": "25CHCC121",
+    "name": "Applied chemistry for cse stream",
+    "credits": "4",
+    "courseType": "ASC(IC)",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 1,
+    "code": "25CSET130",
+    "name": "Introduction to AI and applications",
+    "credits": "3",
+    "courseType": "ETC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 1,
+    "code": "25ECES142",
+    "name": "Introduction to electronics and communication engineering",
+    "credits": "3",
+    "courseType": "ESC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 1,
+    "code": "25CSPC155",
+    "name": "Python programming",
+    "credits": "4",
+    "courseType": "PLC(IC)",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 1,
+    "code": "25HUAE160",
+    "name": "Communication skills",
+    "credits": "1",
+    "courseType": "AEC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 1,
+    "code": "25HUNC170",
+    "name": "Indian constitution and engineering ethics",
+    "credits": "0",
+    "courseType": "AEC(NCMC)",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 1,
+    "code": "25HUSE180",
+    "name": "Innovation and design thinking lab",
+    "credits": "1",
+    "courseType": "AEC/SDC",
+    "elective": false
+  },
+  {
+    "department": "CSE",
+    "semester": 1,
+    "code": "25ECSD010",
+    "name": "Electrohub skill lab",
+    "credits": "-",
+    "courseType": "SEC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 1,
+    "code": "25MACC111",
+    "name": "Applied mathematics for cse stream",
+    "credits": "4",
+    "courseType": "ASC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 1,
+    "code": "25CHCC121",
+    "name": "Applied chemistry for cse stream",
+    "credits": "4",
+    "courseType": "ASC(IC)",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 1,
+    "code": "25CSET130",
+    "name": "Introduction to AI and applications",
+    "credits": "3",
+    "courseType": "ETC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 1,
+    "code": "25ECES142",
+    "name": "Introduction to electronics and communication engineering",
+    "credits": "3",
+    "courseType": "ESC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 1,
+    "code": "25CSPC155",
+    "name": "Python programming",
+    "credits": "4",
+    "courseType": "PLC(IC)",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 1,
+    "code": "25HUAE160",
+    "name": "Communication skills",
+    "credits": "1",
+    "courseType": "AEC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 1,
+    "code": "25HUNC170",
+    "name": "Indian constitution and engineering ethics",
+    "credits": "0",
+    "courseType": "AEC(NCMC)",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 1,
+    "code": "25HUSE180",
+    "name": "Innovation and design thinking lab",
+    "credits": "1",
+    "courseType": "AEC/SDC",
+    "elective": false
+  },
+  {
+    "department": "AIML",
+    "semester": 1,
+    "code": "25ECSD010",
+    "name": "Electrohub skill lab",
+    "credits": "-",
+    "courseType": "SEC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 1,
+    "code": "25MACC111",
+    "name": "Applied mathematics for CSE stream",
+    "credits": "4",
+    "courseType": "ASC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 1,
+    "code": "25PHCC121",
+    "name": "Applied physics for CSE stream",
+    "credits": "4",
+    "courseType": "ASC(IC)",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 1,
+    "code": "25MECC131",
+    "name": "Computer aided engineering drawing for CSE stream",
+    "credits": "3",
+    "courseType": "ESC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 1,
+    "code": "25MEES143",
+    "name": "Introduction to mechanical engineering",
+    "credits": "3",
+    "courseType": "ESC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 1,
+    "code": "25CSPC151",
+    "name": "Programming in C",
+    "credits": "3",
+    "courseType": "PSC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 1,
+    "code": "25HUNC160",
+    "name": "Soft skills",
+    "credits": "0",
+    "courseType": "AEC(NCMC)",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 1,
+    "code": "25CSPL171",
+    "name": "C programming lab",
+    "credits": "0",
+    "courseType": "PSC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 1,
+    "code": "25HUSE180",
+    "name": "Innovation and design thinking lab",
+    "credits": "1",
+    "courseType": "AEC/SDC",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 1,
+    "code": "25HUAE198/25HUAE199",
+    "name": "Samskrutika kannada / Balake kannada",
+    "credits": "1",
+    "courseType": "HSMS",
+    "elective": false
+  },
+  {
+    "department": "AIDS",
+    "semester": 1,
+    "code": "25MESD020",
+    "name": "Makerspace - Digital fabrication skill lab",
+    "credits": "-",
+    "courseType": "SEC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 1,
+    "code": "25MACC112",
+    "name": "Applied mathematics for EEE stream (stream specific)",
+    "credits": "4",
+    "courseType": "ASC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 1,
+    "code": "25PHCC122",
+    "name": "Applied physics for EEE stream (stream specific)",
+    "credits": "4",
+    "courseType": "ASC(IC)",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 1,
+    "code": "25MECC132",
+    "name": "Computer aided engineering drawing for EEE stream",
+    "credits": "3",
+    "courseType": "ESC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 1,
+    "code": "25MEES143",
+    "name": "Introduction to mechanical engineering",
+    "credits": "3",
+    "courseType": "ESC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 1,
+    "code": "25ECPC152",
+    "name": "Fundamentals of EC engg",
+    "credits": "3",
+    "courseType": "PSC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 1,
+    "code": "25HUNC160",
+    "name": "Soft skills",
+    "credits": "0",
+    "courseType": "AEC(NCMC)",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 1,
+    "code": "25ECPL172",
+    "name": "Fundamentals of ECE lab",
+    "credits": "1",
+    "courseType": "PSC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 1,
+    "code": "25HUSE180",
+    "name": "Innovation and design thinking lab",
+    "credits": "1",
+    "courseType": "AEC/SDC",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 1,
+    "code": "25HUAE198/25HUAE199",
+    "name": "Samskrutika kannada / Balake kannada",
+    "credits": "1",
+    "courseType": "HSMS",
+    "elective": false
+  },
+  {
+    "department": "ECE",
+    "semester": 1,
+    "code": "25MESD020",
+    "name": "Makerspace - Digital fabrication skill lab",
+    "credits": "-",
+    "courseType": "SEC",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 1,
+    "code": "25MACC113",
+    "name": "Applied mathematics for ME stream",
+    "credits": "4",
+    "courseType": "ASC",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 1,
+    "code": "25PHCC123",
+    "name": "Applied physics for ME stream",
+    "credits": "4",
+    "courseType": "ASC(IC)",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 1,
+    "code": "25MECC133",
+    "name": "Computer aided engineering drawing for ME stream",
+    "credits": "3",
+    "courseType": "ESC",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 1,
+    "code": "25ECES142",
+    "name": "Introduction to electronics and communication engg",
+    "credits": "3",
+    "courseType": "ESC",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 1,
+    "code": "25MEPC153",
+    "name": "Elements of mechanical engineering",
+    "credits": "3",
+    "courseType": "PSC",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 1,
+    "code": "25HUNC160",
+    "name": "Soft skills",
+    "credits": "0",
+    "courseType": "AEC(NCMC)",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 1,
+    "code": "25MEPL173",
+    "name": "Elements of mechanical engineering lab",
+    "credits": "1",
+    "courseType": "PSC",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 1,
+    "code": "25HUSE180",
+    "name": "Innovation and design thinking lab",
+    "credits": "1",
+    "courseType": "AEC/SDC",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 1,
+    "code": "25HUAE198/25HUAE199",
+    "name": "Samskrutika kannada / Balake kannada",
+    "credits": "1",
+    "courseType": "HSMS",
+    "elective": false
+  },
+  {
+    "department": "MECH",
+    "semester": 1,
+    "code": "25MESD020",
+    "name": "Makerspace - Digital fabrication skill lab",
+    "credits": "-",
+    "courseType": "SEC",
+    "elective": false
+  }
+]

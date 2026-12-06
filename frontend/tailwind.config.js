@@ -58,10 +58,10 @@ export default {
         }
       },
       fontFamily: {
-        headline: ['Newsreader', 'Georgia', 'serif'],
-        sans: ['Manrope', 'system-ui', '-apple-system', 'sans-serif'],
-        mono: ['"JetBrains Mono"', 'monospace'],
-      },
+  headline: ['Inter', 'system-ui', 'sans-serif'],
+  sans: ['Inter', 'system-ui', 'sans-serif'],
+  mono: ['Inter', 'system-ui', 'sans-serif'],
+},
       boxShadow: {
         'crisp-sm': '0 1px 2px 0 rgba(83, 14, 33, 0.04)',
         'crisp': '0 2px 4px 0 rgba(83, 14, 33, 0.06), 0 1px 2px -1px rgba(83, 14, 33, 0.04)',
