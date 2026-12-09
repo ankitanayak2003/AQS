@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import {
   Atom,
-  Lock,
   Info,
 } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
@@ -11,11 +10,9 @@ export const CycleAllocationManager: React.FC = () => {
     firstYearSections,
     updateFirstYearSection,
     basicScienceStatus,
-    deanStatus,
   } = useWorkflow();
 
-  const isGated = deanStatus !== 'LOCKED';
-  const isLocked = basicScienceStatus === 'LOCKED';
+  const isFinalized = basicScienceStatus === 'FINALIZED' || basicScienceStatus === 'PUBLISHED';
 
   const [selectedSectionId, setSelectedSectionId] = useState<string>(
     firstYearSections[0]?.id || ''
@@ -26,7 +23,6 @@ export const CycleAllocationManager: React.FC = () => {
     firstYearSections[0];
 
   const handleCycleToggle = (sectionId: string, newCycle: 'Physics' | 'Chemistry') => {
-    if (isLocked || isGated) return;
     updateFirstYearSection(sectionId, { cycle: newCycle });
   };
 
@@ -38,22 +34,16 @@ export const CycleAllocationManager: React.FC = () => {
           <div>
             <div className="flex items-center gap-2 mb-1.5">
               <span className="text-[10px] font-mono uppercase tracking-wider text-ink-light">
-                Stage 2 • 1st Year Allocation Engine
+                Stage 1 • 1st Year Allocation Engine
               </span>
               <span
                 className={`text-[10px] font-mono px-2 py-0.5 rounded font-semibold ${
-                  isGated
-                    ? 'bg-canvas-muted text-ink-light border border-border-subtle'
-                    : isLocked
+                  isFinalized
                     ? 'bg-emerald-50 text-emerald-800 border border-emerald-300'
                     : 'bg-amber-50 text-amber-800 border border-amber-300'
                 }`}
               >
-                {isGated
-                  ? 'Gated by Dean'
-                  : isLocked
-                  ? 'Locked & Immutable'
-                  : 'Drafting Active'}
+                {isFinalized ? 'Finalized' : 'Drafting Active'}
               </span>
             </div>
             <h2 className="font-headline text-2xl sm:text-3xl font-semibold text-primary">
@@ -130,13 +120,12 @@ export const CycleAllocationManager: React.FC = () => {
               <div className="grid grid-cols-2 gap-3">
                 <button
                   type="button"
-                  disabled={isLocked || isGated}
                   onClick={() => handleCycleToggle(selectedSection.id, 'Physics')}
                   className={`p-3 rounded-card border text-xs font-semibold transition-all flex flex-col items-center gap-1 ${
                     selectedSection.cycle === 'Physics'
                       ? 'bg-primary text-white border-primary shadow-crisp-sm'
                       : 'bg-canvas-paper text-ink-muted hover:text-ink border-border-subtle'
-                  } disabled:opacity-50`}
+                  }`}
                 >
                   <Atom className="w-5 h-5" />
                   <span>Physics Cycle</span>
@@ -147,13 +136,12 @@ export const CycleAllocationManager: React.FC = () => {
 
                 <button
                   type="button"
-                  disabled={isLocked || isGated}
                   onClick={() => handleCycleToggle(selectedSection.id, 'Chemistry')}
                   className={`p-3 rounded-card border text-xs font-semibold transition-all flex flex-col items-center gap-1 ${
                     selectedSection.cycle === 'Chemistry'
                       ? 'bg-accent-teal text-white border-accent-teal shadow-crisp-sm'
                       : 'bg-canvas-paper text-ink-muted hover:text-ink border-border-subtle'
-                  } disabled:opacity-50`}
+                  }`}
                 >
                   <Atom className="w-5 h-5" />
                   <span>Chemistry Cycle</span>
@@ -235,7 +223,7 @@ export const CycleAllocationManager: React.FC = () => {
                   Weekly Class Schedule: {selectedSection.sectionName.split('(')[0]}
                 </h3>
                 <span className="text-xs text-ink-muted">
-                  Displays core cycle courses alongside Dean's locked institutional assignments.
+                  Displays core cycle courses scheduled for this first-year cohort.
                 </span>
               </div>
               <span className="text-xs font-mono font-medium px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300">
@@ -252,9 +240,8 @@ export const CycleAllocationManager: React.FC = () => {
                     First Year Induction &amp; Human Values (Aryabhata Hall)
                   </div>
                 </div>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-semibold flex items-center gap-1">
-                  <Lock className="w-2.5 h-2.5" />
-                  <span>Dean Locked</span>
+                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-primary-subtle text-primary font-semibold">
+                  Institutional
                 </span>
               </div>
 

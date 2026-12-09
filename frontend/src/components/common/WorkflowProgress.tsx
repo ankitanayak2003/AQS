@@ -1,12 +1,10 @@
 import React from 'react';
 import {
-  Lock,
   Unlock,
   CheckCircle2,
   AlertTriangle,
   ArrowRight,
   ShieldCheck,
-  Building,
   GraduationCap,
   Sparkles,
 } from 'lucide-react';
@@ -22,23 +20,14 @@ export const WorkflowProgress: React.FC<WorkflowProgressProps> = ({
   compact = false,
 }) => {
   const {
-    deanStatus,
-    deanVersion,
     basicScienceStatus,
     basicScienceVersion,
     departmentStatus,
     requiresRevalidation,
   } = useWorkflow();
 
-  const getStageBadge = (status: WorkflowStageStatus | 'DRAFT' | 'LOCKED') => {
+  const getStageBadge = (status: WorkflowStageStatus) => {
     switch (status) {
-      case 'LOCKED':
-        return {
-          label: 'Locked',
-          icon: Lock,
-          bgColor: 'bg-emerald-50 text-emerald-800 border-emerald-300',
-          dotColor: 'bg-emerald-600',
-        };
       case 'PUBLISHED':
         return {
           label: 'Published',
@@ -54,35 +43,20 @@ export const WorkflowProgress: React.FC<WorkflowProgressProps> = ({
           dotColor: 'bg-teal-600',
         };
       case 'DRAFT':
+      default:
         return {
           label: 'In Progress (Draft)',
           icon: Unlock,
           bgColor: 'bg-amber-50 text-amber-800 border-amber-300',
           dotColor: 'bg-amber-500',
         };
-      case 'BLOCKED':
-      default:
-        return {
-          label: 'Gated / Pending Upstream',
-          icon: Lock,
-          bgColor: 'bg-canvas-muted text-ink-light border-border-subtle',
-          dotColor: 'bg-ink-light',
-        };
     }
   };
 
   const stages = [
     {
-      id: 'Institutional',
-      title: 'Stage 1: Institutional',
-      role: 'Dean Academics',
-      status: deanStatus,
-      version: deanVersion,
-      icon: Building,
-    },
-    {
       id: 'Basic Science',
-      title: 'Stage 2: Basic Science',
+      title: 'Stage 1: Basic Science',
       role: 'Basic Science Coordinator',
       status: basicScienceStatus,
       version: basicScienceVersion,
@@ -90,7 +64,7 @@ export const WorkflowProgress: React.FC<WorkflowProgressProps> = ({
     },
     {
       id: 'Department',
-      title: 'Stage 3: Departments',
+      title: 'Stage 2: Departments',
       role: 'Department Coordinators',
       status: departmentStatus,
       version: 'v1.0',
@@ -98,7 +72,7 @@ export const WorkflowProgress: React.FC<WorkflowProgressProps> = ({
     },
     {
       id: 'Publication',
-      title: 'Stage 4: Publication',
+      title: 'Stage 3: Publication',
       role: 'Principal Approval',
       status: departmentStatus === 'PUBLISHED' ? ('PUBLISHED' as const) : ('DRAFT' as const),
       version: 'Official',
@@ -165,7 +139,7 @@ export const WorkflowProgress: React.FC<WorkflowProgressProps> = ({
               </span>
             </div>
             <h3 className="font-headline text-base font-semibold text-primary mt-0.5">
-              Four-Stage Timetable Governance Pipeline
+              Three-Stage Timetable Governance Pipeline
             </h3>
           </div>
           <div className="text-xs text-ink-muted font-mono flex items-center gap-1.5">
@@ -175,7 +149,7 @@ export const WorkflowProgress: React.FC<WorkflowProgressProps> = ({
         </div>
 
         {/* Horizontal Pipeline Steps */}
-        <div className="grid grid-cols-1 md:grid-cols-4 gap-3 relative">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-3 relative">
           {stages.map((stg, idx) => {
             const badge = getStageBadge(stg.status);
             const isCurrent = currentStage === stg.id;
@@ -211,7 +185,7 @@ export const WorkflowProgress: React.FC<WorkflowProgressProps> = ({
 
                 <div className="mt-2.5 pt-2 border-t border-border-subtle flex items-center justify-between text-[10px] font-mono text-ink-light">
                   <span>Version: {stg.version}</span>
-                  <span className="font-medium text-ink">Step {idx + 1} of 4</span>
+                  <span className="font-medium text-ink">Step {idx + 1} of {stages.length}</span>
                 </div>
               </div>
             );

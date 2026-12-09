@@ -4,9 +4,7 @@ import {
   Users,
   BookmarkCheck,
   CheckCircle2,
-  AlertTriangle,
   ArrowRight,
-  Lock,
 } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
 import { WorkflowProgress } from '../common/WorkflowProgress';
@@ -20,67 +18,30 @@ export const DeptCoordinatorOverview: React.FC<DeptCoordinatorOverviewProps> = (
   onNavigate,
 }) => {
   const {
-    deanStatus,
-    basicScienceStatus,
     departmentStatus,
     facultyPreferences,
   } = useWorkflow();
 
-  const isDeanLocked = deanStatus === 'LOCKED';
-  const isBsLocked = basicScienceStatus === 'LOCKED';
-  const isGated = !isDeanLocked || !isBsLocked;
-
   return (
     <div className="space-y-6 animate-fade-in">
-      {/* Workflow Gating Banners */}
-      {!isDeanLocked && (
-        <div className="p-6 bg-amber-50 border border-amber-300 rounded-card shadow-crisp space-y-2">
-          <div className="flex items-center gap-2 text-amber-900 font-semibold text-base font-headline">
-            <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0" />
-            <span>Workflow Gated: Dean Institutional Timetable Pending</span>
-          </div>
-          <p className="text-xs text-amber-900 leading-relaxed">
-            Institutional scheduling is currently in draft. Department timetable preparation cannot begin until the Dean locks Stage 1 institutional assignments.
-          </p>
-        </div>
-      )}
-
-      {isDeanLocked && !isBsLocked && (
-        <div className="p-6 bg-amber-50 border border-amber-300 rounded-card shadow-crisp space-y-2">
-          <div className="flex items-center gap-2 text-amber-900 font-semibold text-base font-headline">
-            <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0" />
-            <span>Department Timetable Preparation Locked</span>
-          </div>
-          <p className="text-xs text-amber-900 leading-relaxed">
-            <strong>
-              Department timetable preparation is currently locked. It will become available after the Basic Science Coordinator finalizes the first-year timetable.
-            </strong>
-          </p>
-          <div className="text-[11px] font-mono text-amber-800 pt-1">
-            Log in as <strong>Basic Science Coordinator</strong> to review cycles and lock Stage 2.
-          </div>
-        </div>
-      )}
-
-      {/* Active Banner when both earlier stages are locked */}
-      {!isGated && (
+      {/* Department Coordinator Hero Banner */}
         <div className="p-6 bg-surface rounded-card border border-border-beige shadow-crisp">
           <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
             <div>
               <div className="flex items-center gap-2 mb-1.5">
                 <span className="text-[10px] font-mono uppercase tracking-wider text-ink-light">
-                  Stage 3 Timetable Engineering
+                  Department Timetable Engineering
                 </span>
                 <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 font-semibold flex items-center gap-1">
                   <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                  <span>Upstream Stages 1 &amp; 2 Locked</span>
+                  <span>Independent Workflow Ready</span>
                 </span>
               </div>
               <h2 className="font-headline text-2xl sm:text-3xl font-semibold text-primary">
-                AI &amp; Data Science Department Timetable Workspace
+                Department Timetable Workspace
               </h2>
               <p className="text-xs text-ink-muted mt-1 max-w-2xl leading-relaxed">
-                Build conflict-free section timetables, map faculty course preferences, balance weekly teaching quotas, and export finalized schedules for official release.
+                Build conflict-free section timetables, map faculty course preferences, balance weekly teaching quotas, and finalize schedules directly without intermediate locking.
               </p>
             </div>
 
@@ -96,7 +57,6 @@ export const DeptCoordinatorOverview: React.FC<DeptCoordinatorOverviewProps> = (
             </div>
           </div>
         </div>
-      )}
 
       {/* Metric Cards Grid */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -168,7 +128,7 @@ export const DeptCoordinatorOverview: React.FC<DeptCoordinatorOverviewProps> = (
             {departmentStatus}
           </div>
           <div className="text-[11px] text-ink-muted mt-1 font-mono">
-            {isGated ? 'Gated' : 'Ready for release'}
+            Ready for scheduling
           </div>
         </div>
       </div>
@@ -182,18 +142,18 @@ export const DeptCoordinatorOverview: React.FC<DeptCoordinatorOverviewProps> = (
           <div>
             <div className="flex items-center justify-between">
               <span className="font-mono text-[10px] uppercase font-bold text-primary">
-                Upstream Slots
+                Institutional Slots
               </span>
               <span className="text-[10px] font-mono text-emerald-700 font-semibold flex items-center gap-1">
-                <Lock className="w-2.5 h-2.5" />
-                <span>Protected</span>
+                <CheckCircle2 className="w-2.5 h-2.5" />
+                <span>Cross-Department</span>
               </span>
             </div>
             <h4 className="font-semibold text-ink text-sm mt-1.5">
-              Dean &amp; Basic Science Slots
+              Institutional &amp; Basic Science Slots
             </h4>
             <p className="text-ink-muted text-[11px] leading-relaxed mt-0.5">
-              Placement (Fri), NSS (Thu), Open Electives (Wed), and First-Year Induction are rendered as locked blocks.
+              Review Placement (Fri), NSS (Thu), Open Electives (Wed), and First-Year shared faculty assignments.
             </p>
           </div>
           <button
@@ -201,7 +161,7 @@ export const DeptCoordinatorOverview: React.FC<DeptCoordinatorOverviewProps> = (
             onClick={() => onNavigate('institutional')}
             className="text-primary font-semibold text-xs hover:underline flex items-center gap-1 pt-2 border-t border-border-subtle"
           >
-            <span>Inspect Locked Blocks</span>
+            <span>Inspect Shared Slots</span>
             <ArrowRight className="w-3.5 h-3.5" />
           </button>
         </div>
@@ -253,8 +213,7 @@ export const DeptCoordinatorOverview: React.FC<DeptCoordinatorOverviewProps> = (
           <button
             type="button"
             onClick={() => onNavigate('builder')}
-            disabled={isGated}
-            className="text-primary font-semibold text-xs hover:underline flex items-center gap-1 pt-2 border-t border-border-subtle disabled:opacity-50"
+            className="text-primary font-semibold text-xs hover:underline flex items-center gap-1 pt-2 border-t border-border-subtle"
           >
             <span>Open Builder</span>
             <ArrowRight className="w-3.5 h-3.5" />

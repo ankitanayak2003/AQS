@@ -313,10 +313,6 @@ class AllotmentRepository(BaseFirestoreRepository):
 
     async def update(self, doc_id: str, updates: Dict[str, Any], override_lock: bool = False) -> Dict[str, Any]:
         existing = await self.get_or_raise(doc_id)
-        if existing.get("is_locked", False) and not override_lock:
-            raise RelationshipValidationError(
-                f"Cannot modify allotment '{doc_id}' because it is locked by the Dean or Institutional Administration."
-            )
         payload = dict(updates)
         fac_id = payload.get("faculty_id", existing.get("faculty_id"))
         sub_id = payload.get("subject_id", existing.get("subject_id"))
@@ -342,30 +338,8 @@ class AllotmentRepository(BaseFirestoreRepository):
         return await super().update(doc_id, payload)
 
     async def delete(self, doc_id: str, override_lock: bool = False) -> bool:
-        existing = await self.get_or_raise(doc_id)
-        if existing.get("is_locked", False) and not override_lock:
-            raise RelationshipValidationError(
-                f"Cannot delete allotment '{doc_id}' because it is locked by the Dean or Institutional Administration."
-            )
+        await self.get_or_raise(doc_id)
         return await super().delete(doc_id)
-
-    async def lock_allotment(self, doc_id: str, locked_by: str, reason: Optional[str] = None) -> Dict[str, Any]:
-        """Locks an allotment (Dean/Admin institutional assignment)."""
-        updates = {
-            "is_locked": True,
-            "locked_by": locked_by,
-            "lock_reason": reason or "Locked by Dean / Institutional Administration",
-        }
-        return await super().update(doc_id, updates)
-
-    async def unlock_allotment(self, doc_id: str) -> Dict[str, Any]:
-        """Unlocks an allotment (Dean/Admin override)."""
-        updates = {
-            "is_locked": False,
-            "locked_by": None,
-            "lock_reason": None,
-        }
-        return await super().update(doc_id, updates)
 
 
 def get_period_times(period: int, duration: int = 1) -> tuple[str, str]:
@@ -436,6 +410,8 @@ class TimetableRepository(BaseFirestoreRepository):
         status_val = timetable_data.get("status", TimetableStatus.DRAFT.value)
         if hasattr(status_val, "value"):
             status_val = status_val.value
+        if str(status_val).upper() == "LOCKED":
+            status_val = TimetableStatus.FINALIZED.value
 
         sem_type_val = timetable_data.get("semester_type")
         if not sem_type_val:
@@ -545,8 +521,8 @@ class TimetableRepository(BaseFirestoreRepository):
                 "section": sec,
                 "semester": sem_num,
                 "academic_year": ay,
-                "is_locked": p.get("is_locked", False),
-                "lock_reason": p.get("lock_reason"),
+                "is_locked": False,
+                "lock_reason": None,
                 "is_practical": is_pract,
                 "batch": p.get("batch"),
                 "created_at": now,

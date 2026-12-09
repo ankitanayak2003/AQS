@@ -108,7 +108,6 @@ class DayOfWeek(str, Enum):
 class TimetableStatus(str, Enum):
     DRAFT = "DRAFT"
     FINALIZED = "FINALIZED"
-    LOCKED = "LOCKED"
     PUBLISHED = "PUBLISHED"
     ARCHIVED = "ARCHIVED"
 

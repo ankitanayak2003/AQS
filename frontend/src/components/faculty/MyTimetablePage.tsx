@@ -74,9 +74,9 @@ export const MyTimetablePage: React.FC = () => {
       }
     });
 
-    // 2. Basic Science Cycle Timetables (only locked/published ones!)
+    // 2. Basic Science Cycle Timetables (only finalized/published ones!)
     Object.entries(cycleTimetables).forEach(([, ct]) => {
-      if (ct && ct.isLocked) {
+      if (ct && (ct.isFinalized || ct.status === 'FINALIZED' || ct.status === 'PUBLISHED')) {
         (ct.placements || []).forEach((p) => {
           if (p.facultyName && p.facultyName.includes(facultyName)) {
             items.push({
@@ -99,9 +99,9 @@ export const MyTimetablePage: React.FC = () => {
       }
     });
 
-    // 3. Dean Institutional Timetables (only locked ones!)
+    // 3. Institutional Timetables (only finalized/published ones!)
     Object.entries(deanTimetables).forEach(([, dt]) => {
-      if (dt && dt.isLocked) {
+      if (dt && (dt.isFinalized || dt.status === 'FINALIZED' || dt.status === 'PUBLISHED')) {
         (dt.placements || []).forEach((p) => {
           if (p.facultyName && p.facultyName.includes(facultyName)) {
             items.push({

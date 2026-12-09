@@ -25,8 +25,12 @@ export const AcademicMonitoringView: React.FC = () => {
       studentCount: 124,
       allocationStatus: '100% Completed',
       clashStatus: 'Zero Clashes (Verified)',
-      governanceStatus: basicScienceStatus === 'LOCKED' ? 'Locked & Propagated' : 'Draft In Progress',
-      completionPercent: basicScienceStatus === 'LOCKED' ? 100 : 70,
+      governanceStatus:
+        basicScienceStatus === 'FINALIZED' || basicScienceStatus === 'PUBLISHED'
+          ? 'Finalized'
+          : 'Draft In Progress',
+      completionPercent:
+        basicScienceStatus === 'FINALIZED' || basicScienceStatus === 'PUBLISHED' ? 100 : 70,
     },
     {
       id: 'bs-chem',
@@ -36,8 +40,12 @@ export const AcademicMonitoringView: React.FC = () => {
       studentCount: 118,
       allocationStatus: '100% Completed',
       clashStatus: 'Zero Clashes (Verified)',
-      governanceStatus: basicScienceStatus === 'LOCKED' ? 'Locked & Propagated' : 'Draft In Progress',
-      completionPercent: basicScienceStatus === 'LOCKED' ? 100 : 70,
+      governanceStatus:
+        basicScienceStatus === 'FINALIZED' || basicScienceStatus === 'PUBLISHED'
+          ? 'Finalized'
+          : 'Draft In Progress',
+      completionPercent:
+        basicScienceStatus === 'FINALIZED' || basicScienceStatus === 'PUBLISHED' ? 100 : 70,
     },
   ];
 

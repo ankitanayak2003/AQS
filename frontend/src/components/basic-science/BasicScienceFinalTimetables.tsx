@@ -38,7 +38,10 @@ export const BasicScienceFinalTimetables: React.FC = () => {
   const timetableKey = `${selectedCycle}_${selectedAcademicYear}_${selectedSemester}_${selectedSection}`;
   const currentTimetable = cycleTimetables[timetableKey];
   const placements = currentTimetable?.placements || [];
-  const isFinalized = currentTimetable?.isLocked || false;
+  const isFinalized =
+    Boolean(currentTimetable?.isFinalized) ||
+    currentTimetable?.status === 'FINALIZED' ||
+    currentTimetable?.status === 'PUBLISHED';
 
   const subjects = selectedCycle === 'Chemistry' ? chemistrySubjects : physicsSubjects;
 
@@ -58,7 +61,7 @@ export const BasicScienceFinalTimetables: React.FC = () => {
       const orig = subjects.find(
         (s) => (s.code || '').trim().toUpperCase() === codeKey
       );
-      const type = orig?.type || (p.isDeanLocked ? 'Institutional Slot' : 'Theory');
+      const type = orig?.type || 'Theory';
 
       if (!existing) {
         map.set(codeKey, {
@@ -276,7 +279,7 @@ export const BasicScienceFinalTimetables: React.FC = () => {
         {/* Status notice */}
         {!isFinalized && (
           <div className="p-2 bg-amber-50 border border-amber-300 rounded text-xs text-amber-900 font-medium text-center print:hidden">
-            ⚠️ Notice: This timetable is currently in <strong>DRAFT</strong> mode and has not yet been locked for public dissemination.
+            Notice: This timetable is currently in <strong>DRAFT</strong> mode and has not yet been finalized.
           </div>
         )}
 
@@ -453,9 +456,7 @@ export const BasicScienceFinalTimetables: React.FC = () => {
         <td
           key={`${day}-${period}`}
           colSpan={colSpan}
-          className={`p-1 border border-black text-center align-middle ${
-            placement.isDeanLocked ? 'bg-amber-50/70' : 'bg-white'
-          }`}
+          className="p-1 border border-black text-center align-middle bg-white"
         >
           <div className="flex flex-col items-center justify-center p-0.5 min-h-[44px]">
             <span className="font-mono font-bold text-primary text-[10px] leading-tight block">

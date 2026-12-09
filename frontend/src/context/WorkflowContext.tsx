@@ -7,7 +7,6 @@ import {
   DraftSaveCoordinator,
   SyncRequestTracker,
   buildCycleTimetableId,
-  buildDeanTimetableId,
   buildDeptTimetableId,
   evaluateSyncOutcome,
   resolveCoordinatorDepartment,
@@ -43,7 +42,7 @@ import {
   SectionProgressItem,
 } from '../types/workflow';
 
-export type WorkflowStageStatus = 'BLOCKED' | 'DRAFT' | 'LOCKED' | 'FINALIZED' | 'PUBLISHED';
+export type WorkflowStageStatus = 'DRAFT' | 'FINALIZED' | 'PUBLISHED';
 
 export interface InstitutionalAcademicConfig {
   academicYear: string;
@@ -62,19 +61,19 @@ interface WorkflowContextType {
   updateInstitutionalConfig: (updates: Partial<InstitutionalAcademicConfig>) => void;
   updateDepartmentLeadership: (deptId: string, updates: { hod?: string; coordinator?: string }) => void;
 
-  // Dean Institutional Stage
-  deanStatus: 'DRAFT' | 'LOCKED';
+  // Institutional Master Reference Stage
+  deanStatus: 'DRAFT' | 'FINALIZED';
   deanVersion: string;
-  deanLockedTimestamp: string;
-  deanLockedBy: string;
+  deanFinalizedTimestamp: string;
+  deanFinalizedBy: string;
   institutionalSlots: InstitutionalSlot[];
   addInstitutionalSlot: (slot: Omit<InstitutionalSlot, 'id' | 'locked'>) => void;
   updateInstitutionalSlot: (id: string, slot: Partial<InstitutionalSlot>) => void;
   removeInstitutionalSlot: (id: string) => void;
-  lockDeanSchedule: (remarks: string) => void;
+  finalizeInstitutionalSchedule: (remarks: string) => void;
   reopenDeanSchedule: (reason: string) => void;
 
-  // Dean Redesign: Subject & Timetable State
+  // Dean Redesign: Subject & Timetable State (disabled for Dean)
   deanSubjects: DeanSubject[];
   addDeanSubject: (sub: Omit<DeanSubject, 'id'>) => Promise<void>;
   updateDeanSubject: (id: string, sub: Partial<DeanSubject>) => Promise<void>;
@@ -82,16 +81,14 @@ interface WorkflowContextType {
 
   deanTimetables: Record<string, DeanSectionTimetable>;
   saveDeanSectionTimetable: (key: string, data: DeanSectionTimetable) => Promise<void>;
-  lockDeanSectionTimetable: (key: string) => void;
-  unlockDeanSectionTimetable: (key: string) => void;
 
   // Basic Science Stage
   basicScienceStatus: WorkflowStageStatus;
   basicScienceVersion: string;
-  basicScienceLockedTimestamp: string;
+  basicScienceFinalizedTimestamp: string;
   firstYearSections: FirstYearSection[];
   updateFirstYearSection: (id: string, updates: Partial<FirstYearSection>) => void;
-  lockBasicScienceSchedule: (remarks: string) => void;
+  finalizeBasicScienceSchedule: (remarks: string) => void;
   reopenBasicScienceSchedule: (reason: string) => void;
 
   // Basic Science Redesign: Subjects, Soft Constraints, Dynamic Sections & Cycle Timetables
@@ -113,8 +110,8 @@ interface WorkflowContextType {
 
   cycleTimetables: Record<string, CycleSectionTimetable>;
   saveCycleTimetable: (key: string, data: CycleSectionTimetable) => Promise<void>;
-  lockCycleTimetable: (key: string) => void;
-  unlockCycleTimetable: (key: string) => void;
+  finalizeCycleTimetable: (key: string) => void;
+  reopenCycleTimetable: (key: string) => void;
   basicScienceFaculty: DepartmentFaculty[];
   addBasicScienceFaculty: (fac: Omit<DepartmentFaculty, 'id'>) => Promise<void>;
   updateBasicScienceFaculty: (id: string, updates: Partial<DepartmentFaculty>) => Promise<void>;
@@ -219,11 +216,11 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     isLocked: true,
   });
 
-  // 1. Dean Institutional State
-  const [deanStatus, setDeanStatus] = useState<'DRAFT' | 'LOCKED'>('LOCKED');
+  // 1. Institutional Master Reference State
+  const [deanStatus, setDeanStatus] = useState<'DRAFT' | 'FINALIZED'>('FINALIZED');
   const [deanVersion, setDeanVersion] = useState<string>('v1.0');
-  const [deanLockedTimestamp, setDeanLockedTimestamp] = useState<string>('2026-11-01 10:30 AM');
-  const [deanLockedBy] = useState<string>('Dr. Sudarshan Rao (Dean Academics)');
+  const [deanFinalizedTimestamp, setDeanFinalizedTimestamp] = useState<string>('2026-11-01 10:30 AM');
+  const [deanFinalizedBy] = useState<string>('Dr. Sudarshan Rao (Dean Academics)');
   const [institutionalSlots, setInstitutionalSlots] = useState<InstitutionalSlot[]>([]);
 
   // Dean Redesign State: Page 1 Subjects & Page 2 Timetables
@@ -231,9 +228,9 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [deanTimetables, setDeanTimetables] = useState<Record<string, DeanSectionTimetable>>({});
 
   // 2. Basic Science State
-  const [basicScienceManualStatus, setBasicScienceManualStatus] = useState<'DRAFT' | 'LOCKED'>('LOCKED');
+  const [basicScienceManualStatus, setBasicScienceManualStatus] = useState<WorkflowStageStatus>('FINALIZED');
   const [basicScienceVersion, setBasicScienceVersion] = useState<string>('v1.0');
-  const [basicScienceLockedTimestamp, setBasicScienceLockedTimestamp] = useState<string>('2026-11-02 02:45 PM');
+  const [basicScienceFinalizedTimestamp, setBasicScienceFinalizedTimestamp] = useState<string>('2026-11-02 02:45 PM');
   const [firstYearSections, setFirstYearSections] = useState<FirstYearSection[]>([]);
 
   // Basic Science Redesign State: Page 1 Subjects, Constraints, Dynamic Sections & Page 2/3 Timetables
@@ -246,9 +243,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [cycleTimetables, setCycleTimetables] = useState<Record<string, CycleSectionTimetable>>({});
   const [basicScienceFaculty, setBasicScienceFaculty] = useState<DepartmentFaculty[]>([]);
 
-  // Computed status for Basic Science: if Dean is DRAFT, Basic Science is BLOCKED
-  const basicScienceStatus: WorkflowStageStatus =
-    deanStatus === 'DRAFT' ? 'BLOCKED' : basicScienceManualStatus;
+  // Basic Science originates the timetable workflow independently (no Dean gating)
+  const basicScienceStatus: WorkflowStageStatus = basicScienceManualStatus;
 
   // 3. Department State
   const { currentUser, isAuthenticated, isAuthLoading } = useAuth();
@@ -290,9 +286,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // HOD Module State
   const [sectionProgressList, setSectionProgressList] = useState<SectionProgressItem[]>([]);
 
-  // Computed status for Department: if Basic Science is NOT LOCKED, Department is BLOCKED
-  const departmentStatus: WorkflowStageStatus =
-    basicScienceStatus !== 'LOCKED' ? 'BLOCKED' : departmentManualStatus;
+  // Department stage operates independently without waiting on Basic Science locking
+  const departmentStatus: WorkflowStageStatus = departmentManualStatus;
 
   // Downstream revalidation flag & audit logs
   const [requiresRevalidation, setRequiresRevalidation] = useState<boolean>(false);
@@ -314,6 +309,12 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const requestId = syncTrackerRef.current.nextRequestId();
     setSyncStatus('loading');
     try {
+      const isDeanOnlyRole =
+        currentUser?.backendRole === 'DEAN' ||
+        (currentUser?.role === 'Dean' &&
+          currentUser?.backendRole !== 'ADMIN' &&
+          currentUser?.backendRole !== 'CHIEF_COORDINATOR');
+
       const [
         facRes,
         subRes,
@@ -327,36 +328,62 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         wlRes,
         ttRes,
         slotRes,
-      ] = await Promise.allSettled([
-        aqsApi.getFaculty(),
-        aqsApi.getSubjects(),
-        aqsApi.getDepartments(),
-        aqsApi.getLabs(),
-        aqsApi.getRooms(),
-        aqsApi.getFixedClassrooms(),
-        aqsApi.getSections(),
-        aqsApi.getAllotments(),
-        aqsApi.getPreferences(),
-        aqsApi.getWorkloadRecords(),
-        aqsApi.getTimetables(),
-        aqsApi.getTimetableSlots({ limit: 500 }),
-      ]);
+      ] = isDeanOnlyRole
+        ? await Promise.allSettled([
+            Promise.resolve([]),
+            Promise.resolve([]),
+            aqsApi.getDepartments(),
+            aqsApi.getLabs(),
+            aqsApi.getRooms(),
+            Promise.resolve([]),
+            Promise.resolve([]),
+            Promise.resolve([]),
+            Promise.resolve([]),
+            Promise.resolve([]),
+            Promise.resolve([]),
+            Promise.resolve([]),
+          ])
+        : await Promise.allSettled([
+            aqsApi.getFaculty(),
+            aqsApi.getSubjects(),
+            aqsApi.getDepartments(),
+            aqsApi.getLabs(),
+            aqsApi.getRooms(),
+            aqsApi.getFixedClassrooms(),
+            aqsApi.getSections(),
+            aqsApi.getAllotments(),
+            aqsApi.getPreferences(),
+            aqsApi.getWorkloadRecords(),
+            aqsApi.getTimetables(),
+            aqsApi.getTimetableSlots({ limit: 500 }),
+          ]);
 
       // Ignore stale responses if unmounted or a newer sync request was initiated
       if (!isMountedRef.current || !syncTrackerRef.current.isLatest(requestId)) {
         return;
       }
 
-      const criticalResults = [ttRes, slotRes, deptRes, facRes, subRes];
+      const criticalResults = isDeanOnlyRole
+        ? [deptRes, roomRes, labRes]
+        : [ttRes, slotRes, deptRes, facRes, subRes];
       const firstRejected = criticalResults.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
-      const syncOutcome = evaluateSyncOutcome({
-        timetablesOk: ttRes.status === 'fulfilled' && Array.isArray(ttRes.value),
-        slotsOk: slotRes.status === 'fulfilled' && Array.isArray(slotRes.value),
-        departmentsOk: deptRes.status === 'fulfilled' && Array.isArray(deptRes.value),
-        facultyOk: facRes.status === 'fulfilled' && Array.isArray(facRes.value),
-        subjectsOk: subRes.status === 'fulfilled' && Array.isArray(subRes.value),
-        firstError: firstRejected?.reason?.message || null,
-      });
+      const syncOutcome = isDeanOnlyRole
+        ? evaluateSyncOutcome({
+            timetablesOk: roomRes.status === 'fulfilled' && Array.isArray(roomRes.value),
+            slotsOk: labRes.status === 'fulfilled' && Array.isArray(labRes.value),
+            departmentsOk: deptRes.status === 'fulfilled' && Array.isArray(deptRes.value),
+            facultyOk: true,
+            subjectsOk: true,
+            firstError: firstRejected?.reason?.message || null,
+          })
+        : evaluateSyncOutcome({
+            timetablesOk: ttRes.status === 'fulfilled' && Array.isArray(ttRes.value),
+            slotsOk: slotRes.status === 'fulfilled' && Array.isArray(slotRes.value),
+            departmentsOk: deptRes.status === 'fulfilled' && Array.isArray(deptRes.value),
+            facultyOk: facRes.status === 'fulfilled' && Array.isArray(facRes.value),
+            subjectsOk: subRes.status === 'fulfilled' && Array.isArray(subRes.value),
+            firstError: firstRejected?.reason?.message || null,
+          });
 
       // 1. Allotments (Institutional & Subject Allocations)
       let liveAllotments: any[] = [];
@@ -851,7 +878,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             semester: (parts[2] as any) || 'Odd Semester',
             department: isFY ? null : parts[3] || 'AIDS',
             section: parts[parts.length - 1] || 'Section A',
-            isLocked: false,
+            status: 'DRAFT',
+            isFinalized: false,
             placements,
           };
         });
@@ -864,7 +892,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             studentYear: 'First Year',
             semester: (parts[2] as any) || 'Odd Semester',
             section: parts[3] || 'Section A',
-            isLocked: false,
+            status: 'DRAFT',
+            isFinalized: false,
             placements,
           };
         });
@@ -882,13 +911,15 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             ? `${ay}_First Year_${sem}_${sec}`
             : `${ay}_${sy}_${sem}_${dept}_${sec}`;
 
+          const isFinal = t.status === 'FINALIZED' || t.status === 'PUBLISHED';
           nextDeanTimetables[k] = {
             academicYear: ay,
             studentYear: sy,
             semester: sem,
             department: dept,
             section: sec,
-            isLocked: t.status === 'FINALIZED' || t.status === 'LOCKED',
+            status: isFinal ? (t.status as any) : 'DRAFT',
+            isFinalized: isFinal,
             placements: deanPlacementsMap[k] || [],
           };
 
@@ -917,7 +948,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
               studentYear: 'First Year',
               semester: sem,
               section: sec,
-              isLocked: t.status === 'FINALIZED' || t.status === 'LOCKED',
+              status: isFinal ? (t.status as any) : 'DRAFT',
+              isFinalized: isFinal,
               placements: cyclePlacementsMap[cycKey] || [],
             };
           }
@@ -1046,7 +1078,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const newSlot: InstitutionalSlot = {
       ...slot,
       id: `inst-${Date.now()}`,
-      locked: deanStatus === 'LOCKED',
+      locked: false,
     };
     setInstitutionalSlots((prev) => [...prev, newSlot]);
   };
@@ -1061,8 +1093,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setInstitutionalSlots((prev) => prev.filter((s) => s.id !== id));
   };
 
-  const lockDeanSchedule = (remarks: string) => {
-    setDeanStatus('LOCKED');
+  const finalizeInstitutionalSchedule = (remarks: string) => {
+    setDeanStatus('FINALIZED');
     setDeanVersion('v1.0');
     const now = new Date().toLocaleString('en-US', {
       year: 'numeric',
@@ -1071,31 +1103,29 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       hour: '2-digit',
       minute: '2-digit',
     });
-    setDeanLockedTimestamp(now);
-    setInstitutionalSlots((prev) => prev.map((s) => ({ ...s, locked: true })));
+    setDeanFinalizedTimestamp(now);
     setRequiresRevalidation(false);
     pushAudit(
-      'Dean',
-      'Dr. Sudarshan Rao',
-      'LOCKED_INSTITUTIONAL_SCHEDULE',
+      'Principal',
+      'Institutional Administration',
+      'FINALIZED_INSTITUTIONAL_SCHEDULE',
       'Institutional',
-      'v1.0-locked',
-      remarks || 'Institutional fixed slots and activities locked.'
+      'v1.0-finalized',
+      remarks || 'Institutional fixed slots and activities finalized.'
     );
   };
 
   const reopenDeanSchedule = (reason: string) => {
     setDeanStatus('DRAFT');
     setDeanVersion('v1.1-draft');
-    setInstitutionalSlots((prev) => prev.map((s) => ({ ...s, locked: false })));
     setRequiresRevalidation(true);
     pushAudit(
-      'Dean',
-      'Dr. Sudarshan Rao',
+      'Principal',
+      'Institutional Administration',
       'REOPENED_INSTITUTIONAL_SCHEDULE',
       'Institutional',
       'v1.1-draft',
-      reason || 'Reopened institutional slots for amendments. Downstream schedules require revalidation.'
+      reason || 'Reopened institutional schedule for amendments.'
     );
   };
 
@@ -1193,253 +1223,25 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return saved;
   };
 
-  // Dean Redesign Subject Actions
-  const addDeanSubject = async (sub: Omit<DeanSubject, 'id'>): Promise<void> => {
-    assertBackendConnectedForMutation();
-    const semNumber = resolveSemesterNumber(sub.studentYear, sub.semester, 3);
-    const isFirstYear = sub.studentYear === 'First Year' || semNumber <= 2;
-    const deptId = isFirstYear
-      ? null
-      : sub.department
-      ? `dept_${sub.department.toLowerCase()}`
-      : 'dept_aids';
+  // Dean Subject & Timetable Actions are disabled in the restructured workflow.
+  // Dean role is restricted strictly to Institutional Classrooms & Laboratories management.
+  const DEAN_RESTRICTED_ERROR =
+    'Access denied: Dean responsibilities are restricted to Institutional Classrooms & Laboratories management.';
 
-    const cleanCode = sub.code?.trim().toUpperCase() || '';
-    const newId = cleanCode
-      ? `sub_${cleanCode.toLowerCase().replace(/[^a-z0-9]/g, '_')}`
-      : `sub_dean_${Date.now()}`;
-
-    const isLab = sub.type?.toLowerCase().includes('lab') || sub.type?.toLowerCase().includes('practical') || false;
-    const created = await aqsApi.createSubject(
-      {
-        id: newId,
-        code: cleanCode || undefined,
-        course_name: sub.name,
-        title: sub.name,
-        department_id: deptId,
-        semester: semNumber,
-        credits: typeof sub.credits === 'number' ? sub.credits : (parseInt(String(sub.credits || '3'), 10) || 3),
-        course_type: sub.type || 'Theory',
-        l_t_p: sub.ltp || (isLab ? '0:0:2' : '3:0:0'),
-        is_lab: isLab,
-      },
-      'dean'
-    );
-
-    const savedId = created?.id || newId;
-    if (sub.facultyNames && sub.facultyNames.length > 0) {
-      await upsertAllocationRecord({
-        subjectId: savedId,
-        subjectCode: cleanCode || undefined,
-        subjectName: sub.name,
-        facultyNameOrId: sub.facultyNames[0],
-        academicYear: sub.academicYear,
-        studentYear: sub.studentYear,
-        semesterNum: semNumber,
-        departmentId: deptId,
-        section: sub.section || 'Section A',
-        isPractical: isLab,
-        role: 'dean',
-      });
-    }
-
-    if (isMountedRef.current) {
-      const newSubject: DeanSubject = {
-        ...sub,
-        id: savedId,
-        department: isFirstYear ? null : sub.department,
-      };
-      setDeanSubjects((prev) => [newSubject, ...prev]);
-    }
+  const addDeanSubject = async (_sub: Omit<DeanSubject, 'id'>): Promise<void> => {
+    throw new Error(DEAN_RESTRICTED_ERROR);
   };
 
-  const updateDeanSubject = async (id: string, updates: Partial<DeanSubject>): Promise<void> => {
-    assertBackendConnectedForMutation();
-    const existingSub = deanSubjects.find((s) => s.id === id);
-    const merged = { ...existingSub, ...updates } as DeanSubject;
-    const semNumber = resolveSemesterNumber(merged.studentYear, merged.semester, 3);
-    const isFirstYear = merged.studentYear === 'First Year' || semNumber <= 2;
-    const deptId = isFirstYear
-      ? null
-      : merged.department
-      ? `dept_${merged.department.toLowerCase()}`
-      : 'dept_aids';
-    const isLab = merged.type?.toLowerCase().includes('lab') || merged.type?.toLowerCase().includes('practical') || false;
-
-    const payload: any = {};
-    if (updates.name !== undefined) {
-      payload.course_name = updates.name;
-      payload.title = updates.name;
-    }
-    if (updates.code !== undefined) payload.code = updates.code || null;
-    if (updates.credits !== undefined) {
-      payload.credits = typeof updates.credits === 'number' ? updates.credits : (parseInt(String(updates.credits || '3'), 10) || 3);
-    }
-    if (updates.type !== undefined) payload.course_type = updates.type;
-    if (updates.ltp !== undefined) payload.l_t_p = updates.ltp;
-
-    if (Object.keys(payload).length > 0) {
-      await aqsApi.updateSubject(id, payload, 'dean');
-    }
-
-    if (updates.facultyNames && updates.facultyNames.length > 0) {
-      await upsertAllocationRecord({
-        subjectId: id,
-        subjectCode: merged.code,
-        subjectName: merged.name,
-        facultyNameOrId: updates.facultyNames[0],
-        academicYear: merged.academicYear,
-        studentYear: merged.studentYear,
-        semesterNum: semNumber,
-        departmentId: deptId,
-        section: merged.section || 'Section A',
-        isPractical: isLab,
-        role: 'dean',
-      });
-    } else if (updates.facultyNames && updates.facultyNames.length === 0) {
-      // Deallocation: Delete matching allotment for this subject and scope
-      const existingAlloc = subjectAllocations.find(
-        (a) => (a.subjectId === id || (merged.code && a.courseCode === merged.code))
-      );
-      if (existingAlloc?.id && !existingAlloc.id.startsWith('alloc-')) {
-        try {
-          await aqsApi.deleteAllotment(existingAlloc.id, 'dean');
-        } catch (err) {
-          console.warn('Could not persist Dean allotment deletion:', err);
-        }
-      }
-      if (isMountedRef.current) {
-        setSubjectAllocations((prev) => prev.filter((a) => a.id !== existingAlloc?.id && a.subjectId !== id));
-      }
-    }
-
-    if (isMountedRef.current) {
-      setDeanSubjects((prev) =>
-        prev.map((s) => (s.id === id ? { ...s, ...updates, department: isFirstYear ? null : merged.department } : s))
-      );
-    }
+  const updateDeanSubject = async (_id: string, _updates: Partial<DeanSubject>): Promise<void> => {
+    throw new Error(DEAN_RESTRICTED_ERROR);
   };
 
-  const deleteDeanSubject = async (id: string): Promise<void> => {
-    assertBackendConnectedForMutation();
-    await aqsApi.deleteSubject(id, 'dean');
-    if (isMountedRef.current) {
-      setDeanSubjects((prev) => prev.filter((s) => s.id !== id));
-    }
+  const deleteDeanSubject = async (_id: string): Promise<void> => {
+    throw new Error(DEAN_RESTRICTED_ERROR);
   };
 
-  // Dean Redesign Timetable Actions (Save Draft, Lock, Unlock)
-  const saveDeanSectionTimetable = async (key: string, data: DeanSectionTimetable): Promise<void> => {
-    const { ttId, semesterNum, departmentId, cleanAy, cleanSection } = buildDeanTimetableId({
-      academicYear: data.academicYear,
-      studentYear: data.studentYear,
-      semester: data.semester,
-      department: data.department,
-      section: data.section,
-    });
-
-    saveCoordinatorRef.current.assertCanSave({
-      syncStatus,
-      isBackendConnected,
-      isUsingFallbackData,
-      timetableId: ttId,
-      scopeKey: key,
-      academicYear: cleanAy,
-      semester: semesterNum,
-      section: cleanSection,
-    });
-
-    saveCoordinatorRef.current.beginSave(ttId);
-    setActiveSaveCount((c) => c + 1);
-    try {
-      const draftPayload: TimetableDraftPayload = {
-        timetable_id: ttId,
-        academic_year: cleanAy,
-        semester: semesterNum,
-        semester_type: semesterNum % 2 !== 0 ? 'ODD' : 'EVEN',
-        department_id: departmentId,
-        section: cleanSection,
-        status: data.isLocked ? 'FINALIZED' : 'DRAFT',
-        placements: (data.placements || []).map((p) => ({
-          day: p.day,
-          start_period: p.startPeriod,
-          duration: p.duration || 1,
-          subject_code: p.subjectCode,
-          subject_name: p.subjectName,
-          faculty_name: p.facultyName,
-          room: p.room,
-          is_locked: false,
-          is_practical: false,
-        })),
-      };
-
-      await aqsApi.saveTimetableDraft(draftPayload);
-      if (isMountedRef.current) {
-        setDeanTimetables((prev) => ({
-          ...prev,
-          [key]: data,
-        }));
-      }
-    } finally {
-      saveCoordinatorRef.current.endSave(ttId);
-      if (isMountedRef.current) {
-        setActiveSaveCount((c) => Math.max(0, c - 1));
-      }
-    }
-  };
-
-  const lockDeanSectionTimetable = (key: string) => {
-    const now = new Date().toLocaleString('en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-    setDeanTimetables((prev) => {
-      const existing = prev[key];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [key]: {
-          ...existing,
-          isLocked: true,
-          lockedAt: now,
-          lockedBy: 'Dr. Sudarshan Rao (Dean Academics)',
-        },
-      };
-    });
-    setDeanStatus('LOCKED');
-    pushAudit(
-      'Dean',
-      'Dr. Sudarshan Rao',
-      'LOCKED_SECTION_TIMETABLE',
-      'Institutional',
-      deanVersion,
-      `Finalized and locked institutional allocation for ${key}. Downstream coordinators granted view access.`
-    );
-  };
-
-  const unlockDeanSectionTimetable = (key: string) => {
-    setDeanTimetables((prev) => {
-      const existing = prev[key];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [key]: {
-          ...existing,
-          isLocked: false,
-        },
-      };
-    });
-    pushAudit(
-      'Dean',
-      'Dr. Sudarshan Rao',
-      'REOPENED_SECTION_TIMETABLE',
-      'Institutional',
-      deanVersion,
-      `Reopened draft allocation for ${key} for administrative revisions.`
-    );
+  const saveDeanSectionTimetable = async (_key: string, _data: DeanSectionTimetable): Promise<void> => {
+    throw new Error(DEAN_RESTRICTED_ERROR);
   };
 
   // Basic Science Handlers
@@ -1449,8 +1251,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     );
   };
 
-  const lockBasicScienceSchedule = (remarks: string) => {
-    setBasicScienceManualStatus('LOCKED');
+  const finalizeBasicScienceSchedule = (remarks: string) => {
+    setBasicScienceManualStatus('FINALIZED');
     setBasicScienceVersion('v1.0');
     const now = new Date().toLocaleString('en-US', {
       year: 'numeric',
@@ -1459,14 +1261,14 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       hour: '2-digit',
       minute: '2-digit',
     });
-    setBasicScienceLockedTimestamp(now);
+    setBasicScienceFinalizedTimestamp(now);
     pushAudit(
       'Basic Science Coordinator',
       'Dr. Ravindra',
-      'LOCKED_BASIC_SCIENCE_SCHEDULE',
+      'FINALIZED_BASIC_SCIENCE_SCHEDULE',
       'Basic Science',
-      'v1.0-locked',
-      remarks || 'First-year Physics and Chemistry cycle allocations locked.'
+      'v1.0-finalized',
+      remarks || 'First-year Physics and Chemistry cycle allocations finalized.'
     );
   };
 
@@ -1645,7 +1447,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         department_id: departmentId, // null: First Year must NOT receive an engineering department ID
         section: cleanSection,
         cycle: data.cycle,
-        status: data.isLocked ? 'FINALIZED' : 'DRAFT',
+        status: data.status || (data.isFinalized ? 'FINALIZED' : 'DRAFT'),
         placements: (data.placements || []).map((p) => ({
           day: p.day,
           start_period: p.startPeriod,
@@ -1654,8 +1456,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           subject_name: p.subjectName,
           faculty_name: p.facultyName,
           room: p.room,
-          is_locked: p.isDeanLocked || false,
-          lock_reason: p.lockedReason,
+          is_locked: false,
+          lock_reason: undefined,
           is_practical: false,
         })),
       };
@@ -1675,7 +1477,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
-  const lockCycleTimetable = (key: string) => {
+  const finalizeCycleTimetable = (key: string) => {
     const now = new Date().toLocaleString('en-US', {
       year: 'numeric',
       month: 'short',
@@ -1690,23 +1492,24 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         ...prev,
         [key]: {
           ...existing,
-          isLocked: true,
-          lockedAt: now,
-          lockedBy: 'Dr. Ravindra (Basic Science Coordinator)',
+          status: 'FINALIZED',
+          isFinalized: true,
+          finalizedAt: now,
+          finalizedBy: 'Dr. Ravindra (Basic Science Coordinator)',
         },
       };
     });
     pushAudit(
       'Basic Science Coordinator',
       'Dr. Ravindra',
-      'LOCKED_CYCLE_TIMETABLE',
+      'FINALIZED_CYCLE_TIMETABLE',
       'Basic Science',
-      'v1.0-locked',
-      `Locked and finalized allocation for ${key}. Certified for student publication.`
+      'v1.0-finalized',
+      `Finalized timetable allocation for ${key} and made available for verification.`
     );
   };
 
-  const unlockCycleTimetable = (key: string) => {
+  const reopenCycleTimetable = (key: string) => {
     setCycleTimetables((prev) => {
       const existing = prev[key];
       if (!existing) return prev;
@@ -1714,7 +1517,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         ...prev,
         [key]: {
           ...existing,
-          isLocked: false,
+          status: 'DRAFT',
+          isFinalized: false,
         },
       };
     });
@@ -1724,7 +1528,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       'REOPENED_CYCLE_TIMETABLE',
       'Basic Science',
       'v1.1-draft',
-      `Reopened draft allocation for ${key} for administrative revisions.`
+      `Reopened draft allocation for ${key} for revisions.`
     );
   };
 
@@ -2356,7 +2160,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         semester_type: semesterNum % 2 !== 0 ? 'ODD' : 'EVEN',
         department_id: departmentId,
         section: cleanSection,
-        status: data.isPublished ? 'FINALIZED' : 'DRAFT',
+        status: data.isPublished ? 'PUBLISHED' : 'DRAFT',
         placements: (data.placements || []).map((p) => ({
           day: p.day,
           start_period: p.startPeriod,
@@ -2365,8 +2169,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           subject_name: p.subjectTitle,
           faculty_name: p.facultyName,
           room: p.room,
-          is_locked: p.isLockedSlot || false,
-          lock_reason: p.lockedReason,
+          is_locked: false,
+          lock_reason: undefined,
           is_practical: false,
         })),
       };
@@ -2635,13 +2439,13 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         deanStatus,
         deanVersion,
-        deanLockedTimestamp,
-        deanLockedBy,
+        deanFinalizedTimestamp,
+        deanFinalizedBy,
         institutionalSlots,
         addInstitutionalSlot,
         updateInstitutionalSlot,
         removeInstitutionalSlot,
-        lockDeanSchedule,
+        finalizeInstitutionalSchedule,
         reopenDeanSchedule,
 
         deanSubjects,
@@ -2651,15 +2455,13 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         deanTimetables,
         saveDeanSectionTimetable,
-        lockDeanSectionTimetable,
-        unlockDeanSectionTimetable,
 
         basicScienceStatus,
         basicScienceVersion,
-        basicScienceLockedTimestamp,
+        basicScienceFinalizedTimestamp,
         firstYearSections,
         updateFirstYearSection,
-        lockBasicScienceSchedule,
+        finalizeBasicScienceSchedule,
         reopenBasicScienceSchedule,
 
         physicsSubjects,
@@ -2680,8 +2482,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         cycleTimetables,
         saveCycleTimetable,
-        lockCycleTimetable,
-        unlockCycleTimetable,
+        finalizeCycleTimetable,
+        reopenCycleTimetable,
         basicScienceFaculty,
         addBasicScienceFaculty,
         updateBasicScienceFaculty,

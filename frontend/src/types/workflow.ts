@@ -156,9 +156,10 @@ export interface DeanSectionTimetable {
   department: string | null;
   section: string;
   placements: DeanPlacement[];
-  isLocked: boolean;
-  lockedAt?: string;
-  lockedBy?: string;
+  status?: 'DRAFT' | 'FINALIZED' | 'PUBLISHED';
+  isFinalized?: boolean;
+  finalizedAt?: string;
+  finalizedBy?: string;
 }
 
 export interface BasicScienceSubject {
@@ -196,9 +197,10 @@ export interface CycleSectionTimetable {
   semester: string;
   section: string;
   placements: BasicSciencePlacement[];
-  isLocked: boolean;
-  lockedAt?: string;
-  lockedBy?: string;
+  status?: 'DRAFT' | 'FINALIZED' | 'PUBLISHED';
+  isFinalized?: boolean;
+  finalizedAt?: string;
+  finalizedBy?: string;
 }
 
 export interface FacultyAdditionalDuty {

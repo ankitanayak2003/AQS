@@ -367,132 +367,12 @@ async def generate_timetable(
                 else:
                     prefs.append(p)
 
-    # 5. Fetch and resolve Dean-locked institutional allotments and slots
+    # 5. Compute canonical timetable identifier & semester type (no intermediate locking required)
     dept_tag = request.department_id.replace("dept_", "") if request.department_id else "firstyear"
     clean_ay = request.academic_year.replace("-", "_")
     target_tt_id = f"tt_{clean_ay}_{dept_tag}_sem{request.semester}_sec{clean_sec.lower()}"
     target_sem_type = determine_semester_type(request.semester)
-
-    locked_allotments = await allotment_repository.list_all(
-        filters={"academic_year": request.academic_year, "is_locked": True}
-    )
-    locked_slots = []
-    for l_alt in locked_allotments:
-        alt_dept = l_alt.get("department_id")
-        alt_sem = l_alt.get("semester")
-        alt_sec = l_alt.get("section")
-
-        # Skip if explicitly designated for a different department, semester, or section
-        if alt_dept and request.department_id and alt_dept != request.department_id:
-            continue
-        if alt_sem is not None and alt_sem != request.semester:
-            continue
-        if alt_sec and alt_sec.replace("Section", "").strip().upper() != clean_sec.upper():
-            continue
-
-        l_day = l_alt.get("day") or l_alt.get("day_of_week")
-        l_period = l_alt.get("period") or l_alt.get("slot_number") or l_alt.get("startPeriod") or l_alt.get("start_period")
-
-        if not l_day or str(l_day).upper() not in [d.value for d in request.days]:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    f"Dean-locked allotment '{l_alt.get('id', 'unknown')}' "
-                    f"({l_alt.get('lock_reason') or l_alt.get('subject_name') or l_alt.get('subject_id') or 'Institutional Slot'}) "
-                    f"is incomplete or cannot be resolved: missing or invalid scheduled day '{l_day}'. "
-                    "Dean-locked institutional slots must specify an authoritative day."
-                ),
-            )
-        if l_period is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    f"Dean-locked allotment '{l_alt.get('id', 'unknown')}' "
-                    f"({l_alt.get('lock_reason') or l_alt.get('subject_name') or l_alt.get('subject_id') or 'Institutional Slot'}) "
-                    f"is incomplete or cannot be resolved: missing scheduled period. "
-                    "Dean-locked institutional slots must specify an authoritative period."
-                ),
-            )
-        try:
-            l_period_int = int(l_period)
-        except (TypeError, ValueError):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    f"Dean-locked allotment '{l_alt.get('id', 'unknown')}' "
-                    f"has invalid period value '{l_period}'. Must be an integer between 1 and {request.periods_per_day}."
-                ),
-            )
-        if l_period_int not in range(1, request.periods_per_day + 1):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    f"Dean-locked allotment '{l_alt.get('id', 'unknown')}' "
-                    f"period {l_period_int} is out of valid range (1-{request.periods_per_day})."
-                ),
-            )
-        if l_period_int == request.lunch_period:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    f"Dean-locked allotment '{l_alt.get('id', 'unknown')}' "
-                    f"is scheduled at period {l_period_int}, which conflicts with institutional lunch break."
-                ),
-            )
-
-        locked_slots.append({
-            "name": l_alt.get("lock_reason") or l_alt.get("subject_name") or l_alt.get("subject_id") or "Dean Institutional Slot",
-            "subject_id": l_alt.get("subject_id") or l_alt.get("id"),
-            "subject_name": l_alt.get("subject_name") or l_alt.get("lock_reason") or "Institutional Activity",
-            "day": str(l_day).upper(),
-            "slot_number": l_period_int,
-            "period": l_period_int,
-            "startPeriod": l_period_int,
-            "faculty_id": l_alt.get("faculty_id"),
-            "assignedFaculty": l_alt.get("faculty_name") or l_alt.get("faculty_id") or "Institutional Faculty",
-            "room_id": l_alt.get("room_id") or l_alt.get("venue"),
-            "venue": l_alt.get("room_name") or l_alt.get("venue") or "Auditorium",
-            "is_locked": True,
-            "locked_by": l_alt.get("locked_by", "usr_dean"),
-            "lock_reason": l_alt.get("lock_reason", "Dean-Locked Institutional Assignment"),
-        })
-
-    # Also resolve and preserve pre-existing locked slots from timetable_slots for this class
-    existing_class_slots = await timetable_slot_repository.list_all(filters={"timetable_id": target_tt_id})
-    for s in existing_class_slots:
-        if s.get("is_locked"):
-            s_day = s.get("day")
-            s_p = s.get("slot_number") or s.get("period")
-            if not s_day or s_p is None:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Existing Dean-locked slot '{s.get('id')}' is incomplete: missing day or period.",
-                )
-            s_day_str = str(s_day.value if hasattr(s_day, "value") else s_day).upper()
-            try:
-                s_p_int = int(s_p)
-            except (TypeError, ValueError):
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Existing Dean-locked slot '{s.get('id')}' has invalid period value '{s_p}'.",
-                )
-            if not any(ls.get("day") == s_day_str and (ls.get("slot_number") or ls.get("period")) == s_p_int for ls in locked_slots):
-                locked_slots.append({
-                    "name": s.get("lock_reason") or s.get("subject_name") or s.get("subject_id") or "Preserved Locked Slot",
-                    "subject_id": s.get("subject_id"),
-                    "subject_name": s.get("subject_name") or "Institutional Activity",
-                    "day": s_day_str,
-                    "slot_number": s_p_int,
-                    "period": s_p_int,
-                    "startPeriod": s_p_int,
-                    "faculty_id": s.get("faculty_id"),
-                    "assignedFaculty": s.get("faculty_name") or s.get("faculty_id") or "Institutional Faculty",
-                    "room_id": s.get("room_id"),
-                    "venue": s.get("room_name") or s.get("room_id") or "Auditorium",
-                    "is_locked": True,
-                    "locked_by": s.get("locked_by", "usr_dean"),
-                    "lock_reason": s.get("lock_reason", "Preserved Dean-Locked Slot"),
-                })
+    locked_slots: List[Dict[str, Any]] = []
 
     # 6. Build Institution-wide Busy Masks across all departments and Basic Science
     all_institution_tts = await timetable_repository.list_all(
@@ -538,25 +418,6 @@ async def generate_timetable(
                     external_rooms_busy[(s_room, s_day, occupied_p)] = True
                 if s_lab:
                     external_labs_busy[(s_lab, s_day, occupied_p)] = True
-
-    # Also include external Dean-locked allotments from other departments in busy masks
-    for l_alt in locked_allotments:
-        alt_dept = l_alt.get("department_id")
-        alt_sec = l_alt.get("section")
-        if (alt_dept and alt_dept != request.department_id) or (alt_sec and alt_sec.replace("Section", "").strip().upper() != clean_sec.upper()):
-            l_day = str(l_alt.get("day") or l_alt.get("day_of_week") or "").upper()
-            l_p = l_alt.get("period") or l_alt.get("slot_number") or l_alt.get("startPeriod")
-            l_fac = l_alt.get("faculty_id")
-            l_room = l_alt.get("room_id") or l_alt.get("venue")
-            if l_day and l_p:
-                try:
-                    lp_int = int(l_p)
-                    if l_fac:
-                        external_faculty_busy[(l_fac, l_day, lp_int)] = True
-                    if l_room:
-                        external_rooms_busy[(l_room, l_day, lp_int)] = True
-                except (TypeError, ValueError):
-                    pass
 
     # 7. Conflict-aware fixed classroom selection
     fixed_clr = await fixed_classroom_repository.get_or_create_fixed_classroom(
@@ -701,13 +562,6 @@ async def generate_timetable(
     if response.status in ("OPTIMAL", "FEASIBLE"):
         tt_id = response.timetable_id
 
-        # Delete prior non-locked slots for this class timetable to prevent duplicate slots during regeneration
-        # Preserve all existing locked slots
-        old_slots = await timetable_slot_repository.list_all(filters={"timetable_id": tt_id})
-        for os in old_slots:
-            if os.get("id") and not os.get("is_locked"):
-                await timetable_slot_repository.delete(os["id"])
-
         tt_data = {
             "id": tt_id,
             "academic_year": request.academic_year,
@@ -725,18 +579,26 @@ async def generate_timetable(
             await timetable_repository.update(tt_id, tt_data)
         else:
             await timetable_repository.create(doc_id=tt_id, data=tt_data)
-        # Save slots (insert or update locked slots, insert new generated slots)
+
+        # Delete prior slots for this class timetable to allow clean regeneration without unlocking
+        old_slots = await timetable_slot_repository.list_all(filters={"timetable_id": tt_id})
+        for os in old_slots:
+            if os.get("id"):
+                await timetable_slot_repository.delete(os["id"])
+        # Save regenerated slots
         assigned_faculty_set = set()
         for s in response.slots:
-            slot_id = s.get("id")
+            s_payload = dict(s)
+            s_payload["is_locked"] = False
+            slot_id = s_payload.get("id")
             if slot_id:
                 existing_slot = await timetable_slot_repository.get_by_id(slot_id)
                 if existing_slot:
-                    await timetable_slot_repository.update(slot_id, s)
+                    await timetable_slot_repository.update(slot_id, s_payload)
                 else:
-                    await timetable_slot_repository.create(doc_id=slot_id, data=s)
-            if s.get("faculty_id"):
-                assigned_faculty_set.add(s["faculty_id"])
+                    await timetable_slot_repository.create(doc_id=slot_id, data=s_payload)
+            if s_payload.get("faculty_id"):
+                assigned_faculty_set.add(s_payload["faculty_id"])
 
         # Update workload records for all participating faculty
         for f_id in assigned_faculty_set:
@@ -811,14 +673,21 @@ async def get_faculty_master_timetable(
     sections, and semesters (e.g. Basic Science faculty teaching across Engineering sections).
     Non-coordinators only receive slots belonging to PUBLISHED timetables.
     """
-    slots = await timetable_slot_repository.list_all(filters={"faculty_id": faculty_id})
-    if not auth_ctx.is_coordinator:
-        published_tts = await timetable_repository.list_all(
-            filters={"status": TimetableStatus.PUBLISHED.value}, limit=500
-        )
-        published_ids = {t["id"] for t in published_tts if t.get("id")}
-        return [s for s in slots if s.get("timetable_id") in published_ids]
-    return slots
+    scope_role = auth_ctx.role.value if auth_ctx.is_coordinator else "public"
+    cache_key = cache_manager.key_faculty_timetables(faculty_id, scope_role=scope_role)
+    ttl = settings.CACHE_TTL_TIMETABLE_DRAFT if auth_ctx.is_coordinator else settings.CACHE_TTL_TIMETABLE_FINAL
+
+    async def _fetch():
+        slots = await timetable_slot_repository.list_all(filters={"faculty_id": faculty_id})
+        if not auth_ctx.is_coordinator:
+            published_tts = await timetable_repository.list_all(
+                filters={"status": TimetableStatus.PUBLISHED.value}, limit=500
+            )
+            published_ids = {t["id"] for t in published_tts if t.get("id")}
+            return [s for s in slots if s.get("timetable_id") in published_ids]
+        return slots
+
+    return await cache_manager.get_or_set(cache_key, _fetch, ttl_seconds=ttl)
 
 
 @router.get("/department/{department_id}", response_model=List[Timetable])
@@ -835,7 +704,19 @@ async def get_department_timetables(
         check_department_access(auth_ctx, department_id)
     if academic_year:
         filters["academic_year"] = academic_year
-    return await timetable_repository.list_all(filters=filters)
+
+    scope_role = auth_ctx.role.value if auth_ctx.is_coordinator else "public"
+    cache_key = cache_manager.key_department_timetables(
+        department_id=department_id,
+        academic_year=academic_year,
+        scope_role=scope_role,
+    )
+    ttl = settings.CACHE_TTL_TIMETABLE_DRAFT if auth_ctx.is_coordinator else settings.CACHE_TTL_TIMETABLE_FINAL
+    return await cache_manager.get_or_set(
+        cache_key,
+        lambda: timetable_repository.list_all(filters=filters),
+        ttl_seconds=ttl,
+    )
 
 
 @router.get("", response_model=List[Timetable], include_in_schema=False)
@@ -851,7 +732,7 @@ async def list_timetables(
     offset: int = Query(default=0, ge=0),
     auth_ctx: AuthContext = Depends(get_optional_user_context),
 ):
-    """Lists timetable schedules with role-based draft filtering."""
+    """Lists timetable schedules with role-based draft filtering and scoped caching."""
     filters = {}
     if not auth_ctx.is_coordinator:
         filters["status"] = TimetableStatus.PUBLISHED.value
@@ -874,6 +755,23 @@ async def list_timetables(
     if section:
         filters["section"] = section
 
+    if offset == 0 and semester_type is None:
+        scope_role = auth_ctx.role.value if auth_ctx.is_coordinator else "public"
+        cache_key = cache_manager.key_timetables_list(
+            scope_role=scope_role,
+            department_id=filters.get("department_id"),
+            academic_year=academic_year,
+            semester=semester,
+            section=section,
+            status_filter=filters.get("status"),
+        )
+        ttl = settings.CACHE_TTL_TIMETABLE_DRAFT if auth_ctx.is_coordinator else settings.CACHE_TTL_TIMETABLE_FINAL
+        return await cache_manager.get_or_set(
+            cache_key,
+            lambda: timetable_repository.list_all(filters=filters, limit=limit, offset=offset),
+            ttl_seconds=ttl,
+        )
+
     return await timetable_repository.list_all(filters=filters, limit=limit, offset=offset)
 
 
@@ -882,8 +780,24 @@ async def get_timetable(
     timetable_id: str,
     auth_ctx: AuthContext = Depends(get_optional_user_context),
 ):
-    """Fetches a timetable by ID."""
-    tt = await timetable_repository.get_or_raise(timetable_id)
+    """Fetches a timetable by ID with RBAC enforcement and Cache-Aside."""
+    scope_role = auth_ctx.role.value if auth_ctx.is_coordinator else "public"
+    cache_key = cache_manager.key_timetable_item(timetable_id, scope_role=scope_role)
+    ttl = settings.CACHE_TTL_TIMETABLE_DRAFT if auth_ctx.is_coordinator else settings.CACHE_TTL_TIMETABLE_FINAL
+
+    tt = await cache_manager.get(cache_key)
+    if tt is None:
+        tt = await timetable_repository.get_or_raise(timetable_id)
+        if not auth_ctx.is_coordinator and tt.get("status") != TimetableStatus.PUBLISHED.value:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Timetable '{timetable_id}' was not found or is currently in draft.",
+            )
+        if auth_ctx.is_coordinator:
+            check_department_access(auth_ctx, tt.get("department_id"))
+        await cache_manager.set(cache_key, tt, ttl_seconds=ttl)
+        return tt
+
     if not auth_ctx.is_coordinator and tt.get("status") != TimetableStatus.PUBLISHED.value:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
@@ -900,10 +814,12 @@ async def update_timetable(
     payload: TimetableUpdate,
     auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
 ):
-    """Updates timetable status (e.g. DRAFT -> PUBLISHED)."""
+    """Updates timetable status through the simplified lifecycle (DRAFT -> FINALIZED -> PUBLISHED)."""
     existing = await timetable_repository.get_or_raise(timetable_id)
     check_department_access(auth_ctx, existing.get("department_id"))
-    updated = await timetable_repository.update(timetable_id, payload.model_dump(exclude_unset=True))
+    updated = await timetable_repository.update(
+        timetable_id, payload.model_dump(mode="json", exclude_unset=True)
+    )
     await cache_manager.invalidate_timetable(timetable_id, existing.get("department_id"))
     return updated
 

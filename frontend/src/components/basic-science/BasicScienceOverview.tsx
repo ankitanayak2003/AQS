@@ -3,9 +3,6 @@ import {
   GraduationCap,
   Atom,
   CheckCircle2,
-  Lock,
-  Unlock,
-  AlertTriangle,
   ArrowRight,
 } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
@@ -20,80 +17,48 @@ export const BasicScienceOverview: React.FC<BasicScienceOverviewProps> = ({
   onNavigate,
 }) => {
   const {
-    deanStatus,
-    deanVersion,
     basicScienceStatus,
     basicScienceVersion,
     firstYearSections,
   } = useWorkflow();
 
-  const isDeanLocked = deanStatus === 'LOCKED';
-  const isBsLocked = basicScienceStatus === 'LOCKED';
+  const isBsFinalized = basicScienceStatus === 'FINALIZED' || basicScienceStatus === 'PUBLISHED';
 
   return (
     <div className="space-y-6 animate-fade-in">
-      {/* Gating Alert if Dean has not locked Stage 1 */}
-      {!isDeanLocked ? (
-        <div className="p-6 bg-amber-50 border border-amber-300 rounded-card shadow-crisp space-y-3">
-          <div className="flex items-center gap-2.5 text-amber-900 font-semibold text-base font-headline">
-            <AlertTriangle className="w-5 h-5 text-amber-600 flex-shrink-0" />
-            <span>Workflow Gated: Stage 1 Incomplete</span>
-          </div>
-          <p className="text-xs text-amber-900 leading-relaxed max-w-3xl">
-            <strong>Institutional timetable preparation is not yet complete.</strong> Basic Science scheduling will become available after the Dean locks the institutional timetable. Downstream scheduling controls are temporarily disabled to prevent conflicting room and common slot allocations.
-          </p>
-          <div className="pt-2 text-[11px] font-mono text-amber-800">
-            Current Stage 1 Status: <strong className="uppercase">{deanStatus}</strong>. Please log in as <strong>Dean</strong> to review and lock fixed institutional slots.
-          </div>
-        </div>
-      ) : (
-        /* Top Active Banner */
-        <div className="p-6 bg-surface rounded-card border border-border-beige shadow-crisp">
-          <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
-            <div>
-              <div className="flex items-center gap-2 mb-1.5">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-ink-light">
-                  Stage 2 Governance
-                </span>
-                <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 font-semibold flex items-center gap-1">
-                  <CheckCircle2 className="w-3 h-3 text-emerald-600" />
-                  <span>Dean Slots Verified ({deanVersion})</span>
-                </span>
-              </div>
-              <h2 className="font-headline text-2xl sm:text-3xl font-semibold text-primary">
-                First-Year Physics &amp; Chemistry Cycles
-              </h2>
-              <p className="text-xs text-ink-muted mt-1 max-w-2xl leading-relaxed">
-                Oversee first-year student cycle distributions, laboratory batch rotations, and foundational science faculty workloads for academic year 2026–27.
-              </p>
+      {/* Top Active Banner */}
+      <div className="p-6 bg-surface rounded-card border border-border-beige shadow-crisp">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+          <div>
+            <div className="flex items-center gap-2 mb-1.5">
+              <span className="text-[10px] font-mono uppercase tracking-wider text-ink-light">
+                Stage 1 Governance
+              </span>
+              <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 font-semibold flex items-center gap-1">
+                <CheckCircle2 className="w-3 h-3 text-emerald-600" />
+                <span>Independent Cycle Scheduling</span>
+              </span>
             </div>
+            <h2 className="font-headline text-2xl sm:text-3xl font-semibold text-primary">
+              First-Year Physics &amp; Chemistry Cycles
+            </h2>
+            <p className="text-xs text-ink-muted mt-1 max-w-2xl leading-relaxed">
+              Oversee first-year student cycle distributions, laboratory batch rotations, and foundational science faculty workloads for academic year 2026–27.
+            </p>
+          </div>
 
-            <div className="flex items-center gap-3 flex-shrink-0">
-              <button
-                type="button"
-                onClick={() => onNavigate('chemistry-timetable')}
-                className={`px-4 py-2 text-xs font-semibold rounded-card transition-all shadow-crisp-sm flex items-center gap-2 ${
-                  isBsLocked
-                    ? 'bg-amber-600 text-white hover:bg-amber-700'
-                    : 'bg-emerald-600 text-white hover:bg-emerald-700'
-                }`}
-              >
-                {isBsLocked ? (
-                  <>
-                    <Unlock className="w-3.5 h-3.5" />
-                    <span>Reopen Schedule</span>
-                  </>
-                ) : (
-                  <>
-                    <Lock className="w-3.5 h-3.5" />
-                    <span>Lock Timetable ({basicScienceVersion})</span>
-                  </>
-                )}
-              </button>
-            </div>
+          <div className="flex items-center gap-3 flex-shrink-0">
+            <button
+              type="button"
+              onClick={() => onNavigate('chemistry-timetable')}
+              className="px-4 py-2 text-xs font-semibold rounded-card transition-all shadow-crisp-sm flex items-center gap-2 bg-primary text-white hover:bg-primary-hover"
+            >
+              <span>Manage Timetables ({basicScienceVersion})</span>
+              <ArrowRight className="w-3.5 h-3.5" />
+            </button>
           </div>
         </div>
-      )}
+      </div>
 
       {/* Summary Cards Grid */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
@@ -151,21 +116,21 @@ export const BasicScienceOverview: React.FC<BasicScienceOverviewProps> = ({
           </div>
         </div>
 
-        {/* Card 4: Stage 2 Status */}
+        {/* Card 4: Lifecycle Status */}
         <div className="p-4 bg-surface rounded-card border border-border-beige shadow-crisp-sm">
           <div className="flex items-center justify-between mb-2">
             <span className="text-[10px] font-mono uppercase text-ink-light tracking-wider">
-              Lock Status
+              Workflow Status
             </span>
             <div className="p-1.5 rounded bg-primary-subtle text-primary">
-              {isBsLocked ? <Lock className="w-4 h-4" /> : <Unlock className="w-4 h-4" />}
+              <CheckCircle2 className="w-4 h-4" />
             </div>
           </div>
           <div className="font-headline text-xl sm:text-2xl font-bold text-ink">
             {basicScienceStatus}
           </div>
           <div className="text-[11px] text-ink-muted mt-1 font-mono">
-            {isBsLocked ? 'Unblocks Depts' : 'In Progress'}
+            {isBsFinalized ? 'Available for Verification' : 'Drafting In Progress'}
           </div>
         </div>
       </div>
@@ -187,8 +152,7 @@ export const BasicScienceOverview: React.FC<BasicScienceOverviewProps> = ({
           <button
             type="button"
             onClick={() => onNavigate('subject-allocation')}
-            disabled={!isDeanLocked}
-            className="text-xs font-semibold text-primary hover:underline flex items-center gap-1 disabled:opacity-50"
+            className="text-xs font-semibold text-primary hover:underline flex items-center gap-1"
           >
             <span>Manage Cycles</span>
             <ArrowRight className="w-3.5 h-3.5" />

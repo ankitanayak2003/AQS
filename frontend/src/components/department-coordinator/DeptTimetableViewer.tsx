@@ -404,7 +404,7 @@ export const DeptTimetableViewer: React.FC = () => {
           {/* Status notice */}
           {!isPublished && (
             <div className="p-2 bg-amber-50 border border-amber-300 rounded text-xs text-amber-900 font-medium text-center print:hidden">
-              ⚠️ Notice: This timetable is currently in <strong>DRAFT</strong> mode and has not yet been locked for public dissemination.
+              Notice: This timetable is currently in <strong>DRAFT</strong> mode and has not yet been finalized for publication.
             </div>
           )}
 

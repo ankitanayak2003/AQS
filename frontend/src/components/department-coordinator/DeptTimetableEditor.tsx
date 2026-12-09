@@ -8,7 +8,6 @@ import {
   GripVertical,
   Calendar,
   X,
-  Lock,
   Loader2,
   Sparkles,
   Sliders,
@@ -350,7 +349,7 @@ export const DeptTimetableEditor: React.FC = () => {
     }
     const { day, startPeriod, subjectId, subjectCode, subjectTitle, facultyName } = pendingDrop;
 
-    // Remove any overlapping non-locked placements
+    // Remove any overlapping placements
     const filtered = placements.filter((p) => {
       if (p.day !== day) return true;
       const pStart = p.startPeriod;
@@ -358,10 +357,6 @@ export const DeptTimetableEditor: React.FC = () => {
       const newStart = startPeriod;
       const newEnd = startPeriod + modalDuration - 1;
       const overlaps = Math.max(pStart, newStart) <= Math.min(pEnd, newEnd);
-      // Dean-locked slots cannot be overwritten!
-      if (overlaps && p.isLockedSlot) {
-        return true;
-      }
       return !overlaps;
     });
 
@@ -389,11 +384,6 @@ export const DeptTimetableEditor: React.FC = () => {
 
   const handleDeletePlacement = (placementId: string) => {
     if (isPublished) return;
-    const target = placements.find((p) => p.id === placementId);
-    if (target?.isLockedSlot) {
-      alert('Cannot remove Dean-locked or Basic Science-locked institutional slots!');
-      return;
-    }
     isDirtyRef.current = true;
     setPlacements((prev) => prev.filter((p) => p.id !== placementId));
   };
@@ -564,13 +554,13 @@ export const DeptTimetableEditor: React.FC = () => {
             subjectTitle: s.allocation_notes || s.subject_id,
             facultyName: s.faculty_id,
             room: s.lab_id ? `Lab: ${s.lab_id}` : (s.room_id && s.room_id !== 'LH-201' && s.room_id !== 'room_default' && !s.room_id.toLowerCase().includes('provisional') ? s.room_id : undefined),
-            isLockedSlot: Boolean(s.id && s.id.includes('locked')),
-            lockedStage: (s.id && s.id.includes('locked')) ? 'Institutional (Dean)' : undefined,
           };
         });
 
         isDirtyRef.current = true;
         setPlacements(mappedPlacements);
+        setIsPublished(false);
+        setIsDraft(true);
         setClashes([]);
         setHasRunClashCheck(false);
         setToastMsg({
@@ -728,7 +718,7 @@ export const DeptTimetableEditor: React.FC = () => {
     unpublishDeptSectionTimetable(timetableKey);
     setIsPublished(false);
     setIsDraft(true);
-    setToastMsg({ type: 'info', text: 'Timetable unlocked and reverted to editable draft.' });
+    setToastMsg({ type: 'info', text: 'Timetable reverted to editable draft.' });
     setTimeout(() => setToastMsg(null), 3000);
   };
 
@@ -791,7 +781,7 @@ export const DeptTimetableEditor: React.FC = () => {
               Timetable Editor — {selectedStudentYear} ({selectedSection})
             </h2>
             <p className="text-xs text-ink-muted mt-0.5 leading-relaxed">
-              Design weekly schedules adhering to VTU Table 0 format. Institutional Dean slots are read-only; generate, detect clashes, and publish when verified.
+              Design weekly schedules adhering to VTU Table 0 format. Generate, validate clashes, save drafts, and publish finalized timetables directly.
             </p>
           </div>
 
@@ -800,12 +790,7 @@ export const DeptTimetableEditor: React.FC = () => {
             <button
               type="button"
               onClick={handleGenerateTimetable}
-              disabled={isPublished}
-              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors shadow-crisp-sm ${
-                isPublished
-                  ? 'bg-canvas-muted text-ink-light cursor-not-allowed'
-                  : 'bg-primary hover:bg-primary-hover text-white shadow-crisp'
-              }`}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors shadow-crisp-sm bg-primary hover:bg-primary-hover text-white shadow-crisp"
             >
               <Wand2 className="w-3.5 h-3.5" />
               <span>Generate Timetable</span>
@@ -854,7 +839,6 @@ export const DeptTimetableEditor: React.FC = () => {
                 onClick={handleUnpublish}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-amber-100 hover:bg-amber-200 text-amber-900 border border-amber-300 transition-colors shadow-crisp-sm"
               >
-                <Lock className="w-3.5 h-3.5" />
                 <span>Reopen Draft</span>
               </button>
             ) : (
@@ -1336,33 +1320,22 @@ export const DeptTimetableEditor: React.FC = () => {
     const isDragTarget = dragOverCell === cellId;
 
     if (placement) {
-      const isDeanLocked = placement.isLockedSlot;
       return (
         <td
           key={cellId}
           colSpan={colSpan}
-          className={`p-1 border border-black text-center align-middle relative transition-colors ${
-            isDeanLocked
-              ? 'bg-amber-50/70 border-amber-300'
-              : 'bg-white hover:bg-canvas-muted/20'
-          }`}
+          className="p-1 border border-black text-center align-middle relative transition-colors bg-white hover:bg-canvas-muted/20"
         >
           <div className="flex flex-col items-center justify-center p-0.5 min-h-[46px] relative group">
-            {isDeanLocked ? (
-              <span className="inline-flex items-center gap-0.5 px-1 py-0.2 rounded text-[8px] font-mono font-bold bg-amber-200 text-amber-900 border border-amber-300 mb-0.5">
-                <Lock className="w-2.5 h-2.5" /> Dean Slot
-              </span>
-            ) : (
-              !isPublished && (
-                <button
-                  type="button"
-                  onClick={() => handleDeletePlacement(placement.id)}
-                  className="absolute right-0.5 top-0.5 p-0.5 text-ink-light hover:text-crimson opacity-0 group-hover:opacity-100 transition-opacity"
-                  title="Remove from timetable"
-                >
-                  <X className="w-3 h-3" />
-                </button>
-              )
+            {!isPublished && (
+              <button
+                type="button"
+                onClick={() => handleDeletePlacement(placement.id)}
+                className="absolute right-0.5 top-0.5 p-0.5 text-ink-light hover:text-crimson opacity-0 group-hover:opacity-100 transition-opacity"
+                title="Remove from timetable"
+              >
+                <X className="w-3 h-3" />
+              </button>
             )}
             {placement.subjectCode && placement.subjectCode.trim() !== '' && (
               <span className="font-mono font-bold text-primary text-[10px] leading-tight block">

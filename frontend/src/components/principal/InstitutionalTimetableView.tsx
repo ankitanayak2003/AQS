@@ -1,7 +1,5 @@
 import React, { useState, useRef } from 'react';
 import {
-  Lock,
-  Unlock,
   ShieldCheck,
   Calendar,
   CheckCircle2,
@@ -22,8 +20,8 @@ export const InstitutionalTimetableView: React.FC = () => {
     institutionalSlots,
     deanStatus,
     deanVersion,
-    deanLockedTimestamp,
-    lockDeanSchedule,
+    deanFinalizedTimestamp,
+    finalizeInstitutionalSchedule,
     reopenDeanSchedule,
     addInstitutionalSlot,
     removeInstitutionalSlot,
@@ -32,7 +30,7 @@ export const InstitutionalTimetableView: React.FC = () => {
   // Automatic scrolling during timetable drag-and-drop
   useDragAutoScroll();
 
-  const isLocked = deanStatus === 'LOCKED';
+  const isFinalized = deanStatus === 'FINALIZED';
 
   // Filters
   const [selectedCategory, setSelectedCategory] = useState<string>('All');
@@ -73,12 +71,12 @@ export const InstitutionalTimetableView: React.FC = () => {
       : institutionalSlots.filter((s) => s.category === selectedCategory);
 
   const handleConfirmLock = () => {
-    lockDeanSchedule(lockRemarks.trim() || 'Approved and locked by Principal.');
+    finalizeInstitutionalSchedule(lockRemarks.trim() || 'Finalized by Principal.');
     setIsLockModalOpen(false);
     setLockRemarks('');
     setFeedbackBanner({
       type: 'success',
-      msg: 'Institutional master schedule locked! Downstream Basic Science and Department Coordinators are notified.',
+      msg: 'Institutional master schedule finalized.',
     });
     setTimeout(() => setFeedbackBanner(null), 4500);
   };
@@ -137,14 +135,14 @@ export const InstitutionalTimetableView: React.FC = () => {
               </span>
               <span
                 className={`text-[10px] font-mono px-2 py-0.5 rounded font-bold border flex items-center gap-1 ${
-                  isLocked
+                  isFinalized
                     ? 'bg-emerald-50 text-emerald-800 border-emerald-300'
                     : 'bg-amber-50 text-amber-800 border-amber-300'
                 }`}
               >
-                <Lock className="w-3 h-3" />
+                <CheckCircle2 className="w-3 h-3" />
                 <span>
-                  {isLocked ? `Status: ${deanStatus} (${deanVersion})` : 'Status: DRAFT (Editing Enabled)'}
+                  {isFinalized ? `Status: ${deanStatus} (${deanVersion})` : 'Status: DRAFT (Editing Enabled)'}
                 </span>
               </span>
             </div>
@@ -152,7 +150,7 @@ export const InstitutionalTimetableView: React.FC = () => {
               Institutional Master Timetable &amp; Fixed Slots
             </h2>
             <p className="text-xs text-ink-muted mt-0.5 max-w-2xl leading-relaxed">
-              Designate and freeze institutional periods for Placement Training, Open Electives, and NSS Social Service. Locked assignments propagate automatically to all engineering streams.
+              Manage institutional reference periods for Placement Training, Open Electives, and NSS Social Service.
             </p>
           </div>
 
@@ -163,13 +161,12 @@ export const InstitutionalTimetableView: React.FC = () => {
               label="Download PDF"
             />
 
-            {isLocked ? (
+            {isFinalized ? (
               <button
                 type="button"
                 onClick={() => setIsReopenModalOpen(true)}
                 className="px-3.5 py-1.5 bg-surface text-ink hover:bg-canvas-muted text-xs font-semibold rounded border border-border-beige shadow-crisp-sm transition-colors flex items-center gap-1.5"
               >
-                <Unlock className="w-3.5 h-3.5 text-amber-600" />
                 <span>Reopen Schedule for Revision</span>
               </button>
             ) : (
@@ -187,30 +184,30 @@ export const InstitutionalTimetableView: React.FC = () => {
                   onClick={() => setIsLockModalOpen(true)}
                   className="px-3.5 py-1.5 bg-primary text-white hover:bg-primary-dark text-xs font-semibold rounded shadow-crisp transition-colors flex items-center gap-1.5"
                 >
-                  <Lock className="w-3.5 h-3.5" />
-                  <span>Lock &amp; Enforce Schedule</span>
+                  <CheckCircle2 className="w-3.5 h-3.5" />
+                  <span>Finalize Master Schedule</span>
                 </button>
               </>
             )}
           </div>
         </div>
 
-        {/* Lock metadata strip */}
+        {/* Status metadata strip */}
         <div className="mt-3 pt-2.5 border-t border-border-subtle flex flex-wrap items-center justify-between gap-2 text-xs text-ink-muted">
           <div className="flex items-center gap-1.5">
             <ShieldCheck className="w-4 h-4 text-emerald-600 flex-shrink-0" />
             <span>
-              {isLocked ? (
+              {isFinalized ? (
                 <>
-                  Master lock active since <strong>{deanLockedTimestamp}</strong>. Certified by Principal/Dean Academics.
+                  Finalized on <strong>{deanFinalizedTimestamp}</strong>.
                 </>
               ) : (
-                'Draft editing active. Changes are staging until Master Lock is ratified.'
+                'Draft editing active.'
               )}
             </span>
           </div>
           <span className="text-[10px] font-mono text-ink-light">
-            Immutable constraint for all 5 Engineering Streams
+            Institutional Master Reference
           </span>
         </div>
       </div>
@@ -455,7 +452,7 @@ export const InstitutionalTimetableView: React.FC = () => {
                 <th className="p-2.5">Assigned Lead / Faculty</th>
                 <th className="p-2.5">Venue</th>
                 <th className="p-2.5 text-center">Status</th>
-                {!isLocked && <th className="p-2.5 text-right">Action</th>}
+                {!isFinalized && <th className="p-2.5 text-right">Action</th>}
               </tr>
             </thead>
             <tbody className="divide-y divide-border-subtle">
@@ -501,12 +498,12 @@ export const InstitutionalTimetableView: React.FC = () => {
 
                   <td className="p-2.5 text-center">
                     <span className="inline-flex items-center gap-1 text-[10px] font-mono px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold">
-                      <Lock className="w-3 h-3" />
-                      <span>LOCKED</span>
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>FINALIZED</span>
                     </span>
                   </td>
 
-                  {!isLocked && (
+                  {!isFinalized && (
                     <td className="p-2.5 text-right">
                       <button
                         type="button"
@@ -549,7 +546,7 @@ export const InstitutionalTimetableView: React.FC = () => {
 
             <div className="p-4 space-y-3">
               <p className="text-xs text-ink leading-relaxed">
-                Locking the institutional schedule certifies all fixed slots. These slots become strictly read-only and immutable for the Basic Science Coordinator and all Department Coordinators.
+                Finalizing the institutional schedule marks all reference slots as approved for institutional display.
               </p>
 
               <div>
@@ -579,8 +576,8 @@ export const InstitutionalTimetableView: React.FC = () => {
                 onClick={handleConfirmLock}
                 className="px-4 py-1.5 bg-primary text-white text-xs font-semibold rounded shadow-crisp hover:bg-primary-dark transition-colors flex items-center gap-1.5"
               >
-                <Lock className="w-3.5 h-3.5" />
-                <span>Confirm &amp; Lock Schedule</span>
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Confirm &amp; Finalize Schedule</span>
               </button>
             </div>
           </div>
@@ -642,7 +639,6 @@ export const InstitutionalTimetableView: React.FC = () => {
                 disabled={!reopenReason.trim()}
                 className="px-4 py-1.5 bg-amber-600 text-white text-xs font-semibold rounded shadow-crisp hover:bg-amber-700 transition-colors disabled:opacity-50 flex items-center gap-1.5"
               >
-                <Unlock className="w-3.5 h-3.5" />
                 <span>Reopen Schedule</span>
               </button>
             </div>
