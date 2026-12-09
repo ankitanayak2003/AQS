@@ -60,7 +60,7 @@ def make_auth(
 
 def test_semester_wise_subject_isolation():
     """Verify that querying by semester returns ONLY subjects belonging to that semester."""
-    admin_auth = make_auth(UserRole.DEAN, department_id=None, uid="usr_dean")
+    admin_auth = make_auth(UserRole.ADMIN, department_id=None, uid="usr_admin")
 
     # Seed subjects across semesters 3, 4, 5
     sync_runner(subject_repository.create("sub_math3", {

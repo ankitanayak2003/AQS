@@ -11,7 +11,7 @@ from fastapi import HTTPException
 
 from tests.mock_firestore import MockFirestoreClient
 from app.core.firebase import firebase_manager
-from app.core.dependencies import AuthContext
+from app.core.dependencies import AuthContext, require_faculty_or_above
 from app.models.entities import UserRole
 from app.schemas.entities import FacultyCreate, FixedClassroomCreate, FixedClassroomUpdate
 from app.routers.faculty import list_faculty, get_faculty, create_faculty
@@ -64,7 +64,7 @@ def make_auth(
 # =====================================================================
 
 def test_dean_has_global_faculty_access():
-    """Dean can view faculty across all departments."""
+    """Principal has global faculty access while Dean is blocked (restricted to Classrooms & Labs)."""
     admin_ctx = make_auth(UserRole.ADMIN, "dept_admin")
     sync_runner(create_faculty(
         FacultyCreate(
@@ -81,12 +81,18 @@ def test_dean_has_global_faculty_access():
         auth_ctx=admin_ctx,
     ))
 
-    # Dean queries faculty with no department filter
-    dean_ctx = make_auth(UserRole.DEAN, "dept_admin")
-    results = sync_runner(list_faculty(department_id=None, auth_ctx=dean_ctx))
+    # Principal queries faculty with no department filter
+    prin_ctx = make_auth(UserRole.PRINCIPAL, "dept_admin")
+    results = sync_runner(list_faculty(department_id=None, auth_ctx=prin_ctx))
     fac_ids = [f["id"] for f in results]
     assert "fac_aids_01" in fac_ids
     assert "fac_cse_01" in fac_ids
+
+    # Dean is restricted from faculty management endpoints (HTTP 403 via require_faculty_or_above)
+    dean_ctx = make_auth(UserRole.DEAN, None)
+    with pytest.raises(HTTPException) as exc:
+        require_faculty_or_above(dean_ctx)
+    assert exc.value.status_code == 403
 
 
 def test_basic_science_coordinator_cross_department_read():

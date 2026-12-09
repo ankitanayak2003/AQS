@@ -84,7 +84,7 @@ def test_subject_model_and_schema_cycle_support():
 
 def test_list_subjects_cycle_filtering():
     """Verify list_subjects API endpoint filters by cycle parameter."""
-    auth_ctx = make_auth(role=UserRole.DEAN)
+    auth_ctx = make_auth(role=UserRole.ADMIN)
 
     # Seed mock subjects
     sync_runner(subject_repository.create("sub_chem", {
@@ -218,7 +218,7 @@ def test_excel_workbook_basic_science_inventory():
 
 def test_subject_without_course_code_allowed():
     """Verify subjects without course codes can be registered and retrieved."""
-    auth_ctx = make_auth(role=UserRole.DEAN)
+    auth_ctx = make_auth(role=UserRole.ADMIN)
     payload = SubjectCreate(
         course_name="First Year Induction Program",
         semester=1,
@@ -239,7 +239,7 @@ def test_subject_without_course_code_allowed():
 
 def test_allotment_preservation():
     """Verify that subjects linked to faculty allotments retain their associations and faculty details."""
-    auth_ctx = make_auth(role=UserRole.DEAN)
+    auth_ctx = make_auth(role=UserRole.ADMIN)
 
     sync_runner(subject_repository.create("sub_25chcc121", {
         "id": "sub_25chcc121",

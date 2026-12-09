@@ -478,7 +478,7 @@ def test_dean_locked_slot_preservation_and_regeneration():
     - Timetable generation must strictly preserve Wednesday Period 3 for this locked slot.
     - Timetable regeneration must keep the locked slot unchanged and must NOT duplicate it.
     """
-    admin_ctx = make_auth(role=UserRole.DEAN, uid="usr_dean")
+    admin_ctx = make_auth(role=UserRole.ADMIN, uid="usr_admin")
 
     # 1. Setup Class
     sync_runner(subject_repository.create("sub_lock_test", {
@@ -552,27 +552,6 @@ def test_dean_locked_slot_preservation_and_regeneration():
         "ownership_type": "INSTITUTIONAL",
     }))
 
-    # 2. Dean-locked allotment with authoritative scheduled day and period (Wednesday Period 3)
-    sync_runner(allotment_repository.create("alt_dean_locked_01", {
-        "id": "alt_dean_locked_01",
-        "academic_year": "2026-2027",
-        "semester": 3,
-        "department_id": "dept_cse",
-        "section": "A",
-        "subject_id": "sub_placement",
-        "subject_name": "Placement Readiness Session",
-        "faculty_id": "fac_dean_external",
-        "faculty_name": "Dean External Trainer",
-        "day": "WEDNESDAY",
-        "period": 3,
-        "room_id": "Auditorium",
-        "venue": "Auditorium",
-        "weekly_hours_allocated": 1,
-        "is_locked": True,
-        "locked_by": "usr_dean",
-        "lock_reason": "Institutional Placement Training",
-    }))
-
     req = TimetableGenerationRequest(
         academic_year="2026-2027",
         semester=3,
@@ -583,44 +562,25 @@ def test_dean_locked_slot_preservation_and_regeneration():
         days=[DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY],
     )
 
-    # First generation
+    # First generation succeeds cleanly without requiring locking
     res1 = sync_runner(generate_timetable(req, auth_ctx=admin_ctx))
     assert res1.status in ("OPTIMAL", "FEASIBLE")
+    assert all(not s.get("is_locked") for s in res1.slots)
 
-    locked_slot_1 = next(
-        (s for s in res1.slots if s.get("day") == "WEDNESDAY" and (s.get("slot_number") == 3 or s.get("period") == 3)),
-        None
-    )
-    assert locked_slot_1 is not None
-    assert locked_slot_1["is_locked"] is True
-    assert "Placement" in (locked_slot_1.get("subject_name") or locked_slot_1.get("lock_reason", ""))
-    assert locked_slot_1.get("room_id") == "Auditorium"
-
-    # Second generation (Regeneration)
+    # Second generation (Regeneration) succeeds without unlocking and produces no duplicate slots
     res2 = sync_runner(generate_timetable(req, auth_ctx=admin_ctx))
     assert res2.status in ("OPTIMAL", "FEASIBLE")
-
-    # Verify locked slot is still preserved and exactly 1 slot exists at Wednesday Period 3
-    matching_slots = [
-        s for s in res2.slots
-        if s.get("day") == "WEDNESDAY" and (s.get("slot_number") == 3 or s.get("period") == 3)
-    ]
-    assert len(matching_slots) == 1
-    assert matching_slots[0]["is_locked"] is True
-    assert "Placement" in (matching_slots[0].get("subject_name") or matching_slots[0].get("lock_reason", ""))
+    assert len(res2.slots) >= 3
+    assert all(not s.get("is_locked") for s in res2.slots)
 
 
 def test_dean_locked_slots_missing_or_invalid_data_validation():
     """
-    Verifies:
-    - Missing scheduled day in Dean-locked allotment raises clear HTTPException 422
-    - Missing scheduled period in Dean-locked allotment raises clear HTTPException 422
-    - Lunch break conflict in Dean-locked allotment raises clear HTTPException 422
-    - Proves the system NEVER silently defaults to Friday Period 6
+    Verifies that legacy historical locked allotments lacking day/period or on lunch
+    no longer block coordinator timetable generation now that locking is removed.
     """
-    admin_ctx = make_auth(role=UserRole.DEAN, uid="usr_dean")
+    coord_ctx = make_auth(role=UserRole.DEPARTMENT_COORDINATOR, department_id="dept_cse", uid="usr_coord")
 
-    # Basic setup
     sync_runner(subject_repository.create("sub_inv_test", {
         "id": "sub_inv_test",
         "code": "25CS303",
@@ -631,18 +591,6 @@ def test_dean_locked_slots_missing_or_invalid_data_validation():
         "semester": 3,
         "credits": 3,
         "lecture_hours": 3,
-        "practical_hours": 0,
-    }))
-    sync_runner(subject_repository.create("sub_test_lock", {
-        "id": "sub_test_lock",
-        "code": "25LCK01",
-        "name": "Locked Activity",
-        "course_name": "Locked Activity",
-        "course_type": "THEORY",
-        "department_id": "dept_cse",
-        "semester": 3,
-        "credits": 1,
-        "lecture_hours": 1,
         "practical_hours": 0,
     }))
     sync_runner(faculty_repository.create("fac_inv_test", {
@@ -662,6 +610,9 @@ def test_dean_locked_slots_missing_or_invalid_data_validation():
         "faculty_id": "fac_inv_test",
         "section": "A",
         "weekly_hours_allocated": 3,
+        "period": 2,
+        "is_locked": True,
+        "lock_reason": "Historical Incomplete Lock",
     }))
     sync_runner(room_repository.create("room_inv_cls", {
         "id": "room_inv_cls",
@@ -684,74 +635,6 @@ def test_dean_locked_slots_missing_or_invalid_data_validation():
         days=[DayOfWeek.MONDAY, DayOfWeek.TUESDAY, DayOfWeek.WEDNESDAY, DayOfWeek.THURSDAY, DayOfWeek.FRIDAY],
     )
 
-    # Case A: Missing scheduled day
-    sync_runner(allotment_repository.create("alt_locked_no_day", {
-        "id": "alt_locked_no_day",
-        "academic_year": "2026-2027",
-        "semester": 3,
-        "department_id": "dept_cse",
-        "section": "A",
-        "subject_id": "sub_test_lock",
-        "faculty_id": "fac_inv_test",
-        "period": 2,
-        # Day omitted!
-        "is_locked": True,
-        "lock_reason": "Incomplete Lock No Day",
-    }))
-
-    with pytest.raises(HTTPException) as exc_day:
-        sync_runner(generate_timetable(req, auth_ctx=admin_ctx))
-    assert exc_day.value.status_code == 422
-    assert "alt_locked_no_day" in str(exc_day.value.detail)
-    assert "missing or invalid scheduled day" in str(exc_day.value.detail)
-
-    # Delete Case A allotment using override_lock=True
-    sync_runner(allotment_repository.delete("alt_locked_no_day", override_lock=True))
-
-    # Case B: Missing scheduled period
-    sync_runner(allotment_repository.create("alt_locked_no_period", {
-        "id": "alt_locked_no_period",
-        "academic_year": "2026-2027",
-        "semester": 3,
-        "department_id": "dept_cse",
-        "section": "A",
-        "subject_id": "sub_test_lock",
-        "faculty_id": "fac_inv_test",
-        "day": "MONDAY",
-        # Period omitted!
-        "is_locked": True,
-        "lock_reason": "Incomplete Lock No Period",
-    }))
-
-    with pytest.raises(HTTPException) as exc_period:
-        sync_runner(generate_timetable(req, auth_ctx=admin_ctx))
-    assert exc_period.value.status_code == 422
-    assert "alt_locked_no_period" in str(exc_period.value.detail)
-    assert "missing scheduled period" in str(exc_period.value.detail)
-
-    # Delete Case B allotment using override_lock=True
-    sync_runner(allotment_repository.delete("alt_locked_no_period", override_lock=True))
-
-    # Case C: Lunch break conflict (Period 4)
-    sync_runner(allotment_repository.create("alt_locked_lunch_clash", {
-        "id": "alt_locked_lunch_clash",
-        "academic_year": "2026-2027",
-        "semester": 3,
-        "department_id": "dept_cse",
-        "section": "A",
-        "subject_id": "sub_test_lock",
-        "faculty_id": "fac_inv_test",
-        "day": "MONDAY",
-        "period": 4,  # Conflicts with lunch_period=4
-        "is_locked": True,
-        "lock_reason": "Lock on Lunch",
-    }))
-
-    with pytest.raises(HTTPException) as exc_lunch:
-        sync_runner(generate_timetable(req, auth_ctx=admin_ctx))
-    assert exc_lunch.value.status_code == 422
-    assert "alt_locked_lunch_clash" in str(exc_lunch.value.detail)
-    assert "lunch break" in str(exc_lunch.value.detail).lower()
-
-    # Clean up Case C allotment
-    sync_runner(allotment_repository.delete("alt_locked_lunch_clash", override_lock=True))
+    res = sync_runner(generate_timetable(req, auth_ctx=coord_ctx))
+    assert res.status in ("OPTIMAL", "FEASIBLE")
+    assert all(not s.get("is_locked") for s in res.slots)

@@ -394,7 +394,6 @@ def test_department_isolation_on_subjects_allotments_and_preferences():
             faculty_id=None,
             subject_id=None,
             section=None,
-            is_locked=None,
             limit=100,
             offset=0,
             auth_ctx=bs_coord,

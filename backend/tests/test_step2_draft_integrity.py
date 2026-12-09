@@ -32,7 +32,7 @@ def mock_db_fixture(monkeypatch):
     client.reset()
 
 
-def make_auth(role: UserRole = UserRole.DEAN, department_id: str | None = None) -> AuthContext:
+def make_auth(role: UserRole = UserRole.ADMIN, department_id: str | None = None) -> AuthContext:
     return AuthContext(
         uid="usr_step2_test",
         email="step2@sode-edu.in",
@@ -43,7 +43,7 @@ def make_auth(role: UserRole = UserRole.DEAN, department_id: str | None = None) 
 
 
 def test_valid_empty_draft_clears_previous_slots_and_persists():
-    dean_ctx = make_auth(UserRole.DEAN, None)
+    admin_ctx = make_auth(UserRole.ADMIN, None)
     # Save initial draft with 1 placement
     res1 = sync_runner(
         save_timetable_draft(
@@ -65,7 +65,7 @@ def test_valid_empty_draft_clears_previous_slots_and_persists():
                     )
                 ],
             ),
-            auth_ctx=dean_ctx,
+            auth_ctx=admin_ctx,
         )
     )
     assert res1["slot_count"] == 1
@@ -82,7 +82,7 @@ def test_valid_empty_draft_clears_previous_slots_and_persists():
                 status=TimetableStatus.DRAFT,
                 placements=[],
             ),
-            auth_ctx=dean_ctx,
+            auth_ctx=admin_ctx,
         )
     )
     assert res2["success"] is True
