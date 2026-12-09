@@ -6,7 +6,7 @@ Provides metadata, system capabilities, and Excel data import services.
 from typing import Dict, Any
 from fastapi import APIRouter, Depends, status
 from app.core.config import settings
-from app.core.dependencies import require_coordinator_or_admin, AuthContext
+from app.core.dependencies import require_coordinator_or_admin, require_admin_only, AuthContext
 from app.schemas.entities import ExcelImportRequest, ImportSummaryReport
 from app.services.excel_importer import excel_importer
 
@@ -54,11 +54,13 @@ async def get_system_info():
 @router.get(
     "/cache-stats",
     summary="Get Cache Telemetry and Statistics",
-    description="Returns Redis connection status, active backend, hit/miss counts, and hit ratio.",
+    description="Returns sanitized Redis connection status, memory stats, latency telemetry, and hit/miss ratios (Admin/Principal only).",
 )
-async def get_cache_stats() -> Dict[str, Any]:
+async def get_cache_stats(
+    auth_ctx: AuthContext = Depends(require_admin_only),
+) -> Dict[str, Any]:
     from app.core.cache import cache_manager
-    return cache_manager.get_telemetry()
+    return await cache_manager.get_health_telemetry()
 
 
 @router.get(

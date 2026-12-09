@@ -188,6 +188,138 @@ def test_graceful_fallback_when_redis_unavailable():
     sync_runner(_test())
 
 
+def test_concurrent_stampede_protection():
+    """Concurrent get_or_set misses on the same key must invoke fetcher only once."""
+    import types
+
+    mgr = CacheManager()
+    fetch_calls = 0
+
+    @types.coroutine
+    def _yield_pause():
+        yield "PAUSED"
+
+    class _CoopLock:
+        def __init__(self):
+            self._locked = False
+
+        def locked(self):
+            return self._locked
+
+        async def __aenter__(self):
+            while self._locked:
+                await _yield_pause()
+            self._locked = True
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            self._locked = False
+
+    coop_lock = _CoopLock()
+    mgr._get_singleflight_lock = lambda _k: coop_lock
+
+    async def _expensive_firestore_fetch():
+        nonlocal fetch_calls
+        fetch_calls += 1
+        await _yield_pause()
+        return [{"id": "sub_1", "code": "25CS301"}]
+
+    key = "aqs:subjects:list:dept_cse:all:any"
+    # Leader starts fetching and yields mid-flight
+    coro1 = mgr.get_or_set(key, _expensive_firestore_fetch, ttl_seconds=60)
+    assert coro1.send(None) == "PAUSED"
+    assert fetch_calls == 1
+
+    # Peer sees lock held and pauses without calling fetcher
+    coro2 = mgr.get_or_set(key, _expensive_firestore_fetch, ttl_seconds=60)
+    assert coro2.send(None) == "PAUSED"
+    assert fetch_calls == 1
+
+    # Leader completes and populates cache
+    with pytest.raises(StopIteration) as exc1:
+        coro1.send(None)
+    res1 = exc1.value.value
+
+    # Peer wakes up, acquires lock, hits populated cache via double-check without calling fetcher
+    res2 = sync_runner(coro2)
+    assert fetch_calls == 1
+    assert res1 == [{"id": "sub_1", "code": "25CS301"}]
+    assert res2 == res1
+    assert mgr.get_telemetry()["stampede_prevented"] == 1
+
+
+def test_cross_entity_invalidation_matrix_and_bypass(cache_mgr: CacheManager):
+    """Verifies sections, preferences, facilities, and timetable mutations invalidate Dean verification and solver bypasses cache."""
+    async def _test():
+        dean_key = cache_mgr.key_dean_verification_snapshot()
+        sec_key = cache_mgr.key_sections_list("dept_cse")
+        pref_key = cache_mgr.key_preferences_list("coord_finalized", "dept_cse", "2026-2027", 3)
+        tt_pub_key = cache_mgr.key_timetable_item("tt_cse_3a", scope_role="public")
+        tt_coord_key = cache_mgr.key_timetable_item("tt_cse_3a", scope_role="DEPARTMENT_COORDINATOR")
+
+        # Role isolation check: public and coordinator timetable keys must be distinct
+        assert tt_pub_key != tt_coord_key
+
+        await cache_mgr.set(dean_key, {"summary": {"finalized": 1}}, ttl_seconds=180)
+        await cache_mgr.set(sec_key, [{"id": "sec_a"}], ttl_seconds=600)
+        await cache_mgr.set(pref_key, [{"id": "pref_1"}], ttl_seconds=120)
+
+        # Facilities change -> invalidates dean verification
+        await cache_mgr.invalidate_facilities()
+        assert (await cache_mgr.get(dean_key)) is None
+
+        # Sections change -> invalidates sections
+        await cache_mgr.invalidate_sections("dept_cse")
+        assert (await cache_mgr.get(sec_key)) is None
+
+        # Preferences change -> invalidates preferences
+        await cache_mgr.invalidate_preferences("dept_cse")
+        assert (await cache_mgr.get(pref_key)) is None
+
+        # Solver bypass_cache=True always fetches fresh data instead of cached snapshot
+        calls = 0
+
+        async def _fetcher():
+            nonlocal calls
+            calls += 1
+            return {"fresh": calls}
+
+        await cache_mgr.set("aqs:gen_key", {"fresh": 0}, ttl_seconds=300)
+        res = await cache_mgr.get_or_set("aqs:gen_key", _fetcher, bypass_cache=True)
+        assert res == {"fresh": 1}
+        assert calls == 1
+
+    sync_runner(_test())
+
+
+def test_cache_stats_rbac_and_credential_sanitization():
+    """Ensures /system/cache-stats rejects non-admins (403) and sanitizes Redis URL credentials."""
+    from fastapi import HTTPException
+    from app.core.cache import sanitize_redis_target
+    from app.core.dependencies import AuthContext
+    from app.routers.system import get_cache_stats
+
+    sanitized = sanitize_redis_target("redis://default:SuperSecretPass@redis.internal:6380/2")
+    assert "SuperSecretPass" not in sanitized
+    assert sanitized == "redis://redis.internal:6380/2"
+
+    coord = AuthContext(uid="u1", email="c@sode-edu.in", role=UserRole.DEPARTMENT_COORDINATOR, department_id="dept_cse")
+    dean = AuthContext(uid="u2", email="dean@sode-edu.in", role=UserRole.DEAN, department_id=None)
+    admin = AuthContext(uid="u3", email="admin@sode-edu.in", role=UserRole.ADMIN, department_id=None)
+
+    from app.core.dependencies import require_admin_only
+    for ctx in (coord, dean):
+        with pytest.raises(HTTPException) as exc:
+            require_admin_only(ctx)
+        assert exc.value.status_code == 403
+
+    telemetry = sync_runner(get_cache_stats(auth_ctx=admin))
+    assert "hits" in telemetry
+    assert "hit_ratio_percent" in telemetry
+    assert "redis_target" in telemetry
+    assert "REDIS_URL" not in telemetry
+
+
 if __name__ == "__main__":
     cm = CacheManager()
     print("Testing test_cache_hit_miss_and_metrics...")

@@ -35,6 +35,7 @@ def check_solver_availability() -> bool:
     include_in_schema=False,
 )
 async def get_health() -> HealthResponse:
+    from app.core.cache import cache_manager
     fb_status = firebase_manager.get_status_info()
     solver_ok = check_solver_availability()
 
@@ -53,4 +54,6 @@ async def get_health() -> HealthResponse:
             credentials_path_provided=fb_status["credentials_path_provided"],
         ),
         solver_available=solver_ok,
+        cache_backend=cache_manager.backend_type,
+        redis_connected=cache_manager.is_redis_active,
     )

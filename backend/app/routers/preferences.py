@@ -16,6 +16,8 @@ from app.schemas.entities import (
     PreferenceFinalizeRequest,
 )
 from app.repositories import subject_preference_repository
+from app.core.config import settings
+from app.core.cache import cache_manager
 from app.core.dependencies import (
     get_current_user_context,
     require_faculty_or_above,
@@ -37,7 +39,7 @@ async def list_all_preferences(
     status: Optional[PreferenceStatus] = None,
     auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
 ):
-    """Lists preferences with optional filters, enforcing department isolation for non-admins."""
+    """Lists preferences with optional filters, enforcing department isolation and scoped caching."""
     filters = {}
     if not auth_ctx.is_admin:
         target_dept = department_id or auth_ctx.department_id
@@ -52,7 +54,19 @@ async def list_all_preferences(
         filters["semester"] = semester
     if status is not None:
         filters["status"] = status.value
-    return await subject_preference_repository.list_all(filters=filters, limit=500)
+
+    cache_key = cache_manager.key_preferences_list(
+        scope=f"all_{auth_ctx.role.value.lower()}",
+        department_id=filters.get("department_id"),
+        academic_year=academic_year,
+        semester=semester,
+        status_filter=status.value if status is not None else None,
+    )
+    return await cache_manager.get_or_set(
+        cache_key,
+        lambda: subject_preference_repository.list_all(filters=filters, limit=500),
+        ttl_seconds=settings.CACHE_TTL_PREFERENCES,
+    )
 
 
 @router.post("/submit", response_model=FacultySubjectPreference, status_code=status.HTTP_201_CREATED)
@@ -73,6 +87,7 @@ async def submit_faculty_preferences(
         semester=payload.semester,
         preferences_data=pref_dicts,
     )
+    await cache_manager.invalidate_preferences(department_id=payload.department_id)
     return result
 
 
@@ -95,7 +110,7 @@ async def list_department_preferences(
     status: Optional[PreferenceStatus] = None,
     auth_ctx: AuthContext = Depends(require_hod_or_above),
 ):
-    """HOD lists all faculty preferences within their department."""
+    """HOD lists all faculty preferences within their department with Cache-Aside."""
     target_dept = department_id or auth_ctx.department_id
     check_department_access(auth_ctx, target_dept)
 
@@ -107,7 +122,18 @@ async def list_department_preferences(
     if status is not None:
         filters["status"] = status.value
 
-    return await subject_preference_repository.list_all(filters=filters, limit=500)
+    cache_key = cache_manager.key_preferences_list(
+        scope="hod_dept",
+        department_id=target_dept,
+        academic_year=academic_year,
+        semester=semester,
+        status_filter=status.value if status is not None else None,
+    )
+    return await cache_manager.get_or_set(
+        cache_key,
+        lambda: subject_preference_repository.list_all(filters=filters, limit=500),
+        ttl_seconds=settings.CACHE_TTL_PREFERENCES,
+    )
 
 
 @router.put("/{pref_id}/hod-review", response_model=FacultySubjectPreference)
@@ -126,12 +152,14 @@ async def review_preferences_by_hod(
         else None
     )
 
-    return await subject_preference_repository.hod_review_preferences(
+    updated = await subject_preference_repository.hod_review_preferences(
         pref_id=pref_id,
         status=payload.status,
         hod_comments=payload.hod_comments,
         hod_modified_preferences=modified_list,
     )
+    await cache_manager.invalidate_preferences(department_id=existing.get("department_id"))
+    return updated
 
 
 @router.post("/{pref_id}/finalize", response_model=FacultySubjectPreference)
@@ -148,10 +176,12 @@ async def finalize_preference(
     check_department_access(auth_ctx, existing.get("department_id"))
 
     finalized_by = (payload.finalized_by if payload and payload.finalized_by else auth_ctx.uid)
-    return await subject_preference_repository.finalize_preference(
+    finalized = await subject_preference_repository.finalize_preference(
         pref_id=pref_id,
         finalized_by=finalized_by,
     )
+    await cache_manager.invalidate_preferences(department_id=existing.get("department_id"))
+    return finalized
 
 
 @router.get("/coordinator/finalized", response_model=List[FacultySubjectPreference])
@@ -167,8 +197,18 @@ async def get_finalized_preferences_for_coordinator(
     target_dept = department_id or auth_ctx.department_id
     check_department_access(auth_ctx, target_dept)
 
-    return await subject_preference_repository.get_finalized_preferences_for_coordinator(
+    cache_key = cache_manager.key_preferences_list(
+        scope="coord_finalized",
         department_id=target_dept,
         academic_year=academic_year,
         semester=semester,
+    )
+    return await cache_manager.get_or_set(
+        cache_key,
+        lambda: subject_preference_repository.get_finalized_preferences_for_coordinator(
+            department_id=target_dept,
+            academic_year=academic_year,
+            semester=semester,
+        ),
+        ttl_seconds=settings.CACHE_TTL_PREFERENCES,
     )

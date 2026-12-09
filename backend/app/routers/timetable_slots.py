@@ -6,6 +6,8 @@ from app.models.entities import TimetableSlot, DayOfWeek, TimetableStatus
 from app.schemas.entities import TimetableSlotCreate, TimetableSlotUpdate
 from app.repositories import timetable_slot_repository, timetable_repository
 from app.services.workload_service import workload_service
+from app.core.config import settings
+from app.core.cache import cache_manager
 from app.core.dependencies import (
     require_coordinator_or_admin,
     get_optional_user_context,
@@ -102,6 +104,7 @@ async def create_timetable_slot(
         except Exception:
             pass
 
+    await cache_manager.invalidate_timetable(payload.timetable_id, parent_tt.get("department_id"))
     return created
 
 
@@ -118,10 +121,10 @@ async def list_timetable_slots(
     auth_ctx: AuthContext = Depends(get_optional_user_context),
 ):
     """
-    Lists timetable slots.
+    Lists timetable slots with draft protection and scoped Redis caching.
     Students/Viewers are restricted to slots belonging to PUBLISHED timetables only.
     """
-    # Guard draft slot leakage to students
+    # Guard draft slot leakage to students before cache access
     if not auth_ctx.is_coordinator and timetable_id:
         parent_tt = await timetable_repository.get_or_raise(timetable_id)
         if parent_tt.get("status") != TimetableStatus.PUBLISHED.value:
@@ -142,14 +145,29 @@ async def list_timetable_slots(
     if subject_id:
         filters["subject_id"] = subject_id
 
-    slots = await timetable_slot_repository.list_all(filters=filters, limit=limit, offset=offset)
-    if not auth_ctx.is_coordinator and not timetable_id:
-        published_tts = await timetable_repository.list_all(
-            filters={"status": TimetableStatus.PUBLISHED.value}, limit=500
+    async def _fetch():
+        slots = await timetable_slot_repository.list_all(filters=filters, limit=limit, offset=offset)
+        if not auth_ctx.is_coordinator and not timetable_id:
+            published_tts = await timetable_repository.list_all(
+                filters={"status": TimetableStatus.PUBLISHED.value}, limit=500
+            )
+            published_ids = {t["id"] for t in published_tts if t.get("id")}
+            slots = [s for s in slots if s.get("timetable_id") in published_ids]
+        return slots
+
+    if offset == 0 and not subject_id:
+        scope_role = auth_ctx.role.value if auth_ctx.is_coordinator else "public"
+        cache_key = cache_manager.key_timetable_slots(
+            timetable_id=timetable_id,
+            day=day.value if day else None,
+            faculty_id=faculty_id,
+            room_id=room_id,
+            scope_role=scope_role,
         )
-        published_ids = {t["id"] for t in published_tts if t.get("id")}
-        slots = [s for s in slots if s.get("timetable_id") in published_ids]
-    return slots
+        ttl = settings.CACHE_TTL_TIMETABLE_DRAFT if auth_ctx.is_coordinator else settings.CACHE_TTL_TIMETABLE_FINAL
+        return await cache_manager.get_or_set(cache_key, _fetch, ttl_seconds=ttl)
+
+    return await _fetch()
 
 
 @router.get("/{slot_id}", response_model=TimetableSlot)
@@ -215,6 +233,7 @@ async def update_timetable_slot(
         except Exception:
             pass
 
+    await cache_manager.invalidate_timetable(existing["timetable_id"], parent_tt.get("department_id"))
     return updated
 
 
@@ -241,3 +260,5 @@ async def delete_timetable_slot(
             )
         except Exception:
             pass
+
+    await cache_manager.invalidate_timetable(existing["timetable_id"], parent_tt.get("department_id"))
