@@ -38,6 +38,7 @@ from app.routers import (
     departments,
     sections,
     constraints,
+    dean_verification,
 )
 
 # Configure standard logging
@@ -170,6 +171,7 @@ app.include_router(fixed_classrooms.router)
 app.include_router(realtime.router)
 app.include_router(auth.router)
 app.include_router(constraints.router)
+app.include_router(dean_verification.router)
 
 
 @app.get("/", summary="Root Index", tags=["General"])

@@ -18,6 +18,7 @@ from app.routers import (
     realtime,
     departments,
     sections,
+    dean_verification,
 )
 
 __all__ = [
@@ -38,4 +39,5 @@ __all__ = [
     "preferences",
     "fixed_classrooms",
     "realtime",
+    "dean_verification",
 ]

@@ -416,13 +416,16 @@ class ConstraintNLPService:
             caller_role = user_context.role.value if hasattr(user_context.role, "value") else str(user_context.role)
             caller_dept = getattr(user_context, "department_id", None)
             is_admin = getattr(user_context, "is_admin", False) or user_context.role in (
-                UserRole.ADMIN, UserRole.DEAN, UserRole.PRINCIPAL, UserRole.CHIEF_COORDINATOR
+                UserRole.ADMIN, UserRole.PRINCIPAL, UserRole.CHIEF_COORDINATOR
             )
             user_id = getattr(user_context, "uid", "user")
 
+            if user_context.role == UserRole.DEAN:
+                raise PermissionError("Access denied: Dean role is restricted to Institutional Classrooms & Laboratories management.")
+
             if not is_admin:
                 if scope_type == "INSTITUTION":
-                    raise PermissionError("Only Dean or Admin can modify institution-wide soft constraints.")
+                    raise PermissionError("Only Institutional Admin or Principal can modify institution-wide soft constraints.")
                 if scope_type == "DEPARTMENT" and caller_dept and scope_id != caller_dept:
                     raise PermissionError(f"Unauthorized: You cannot modify constraints for department '{scope_id}'.")
                 if scope_type == "BASIC_SCIENCE" and caller_role != UserRole.BASIC_SCIENCE_COORDINATOR.value:

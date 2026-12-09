@@ -181,7 +181,6 @@ class AuthContext:
         return self.role in {
             UserRole.ADMIN,
             UserRole.CHIEF_COORDINATOR,
-            UserRole.DEAN,
             UserRole.PRINCIPAL,
         }
 
@@ -210,7 +209,6 @@ class AuthContext:
         return self.role in {
             UserRole.ADMIN,
             UserRole.CHIEF_COORDINATOR,
-            UserRole.DEAN,
             UserRole.PRINCIPAL,
             UserRole.HOD,
             UserRole.DEPARTMENT_COORDINATOR,
@@ -431,7 +429,7 @@ def require_coordinator_or_admin(
 def require_dean_or_admin(
     context: AuthContext = Depends(get_current_user_context),
 ) -> AuthContext:
-    """Guards institutional operations to Dean, Principal, or Admin roles only."""
+    """Guards Institutional Classrooms & Laboratories operations to Dean, Principal, or Admin roles."""
     allowed = {
         UserRole.ADMIN,
         UserRole.CHIEF_COORDINATOR,
@@ -449,11 +447,10 @@ def require_dean_or_admin(
 def require_hod_or_above(
     context: AuthContext = Depends(get_current_user_context),
 ) -> AuthContext:
-    """Guards operations to HOD, Dean, Principal, or Admin roles."""
+    """Guards operations to HOD, Principal, or Admin roles."""
     allowed = {
         UserRole.ADMIN,
         UserRole.CHIEF_COORDINATOR,
-        UserRole.DEAN,
         UserRole.PRINCIPAL,
         UserRole.HOD,
     }
@@ -468,11 +465,10 @@ def require_hod_or_above(
 def require_faculty_or_above(
     context: AuthContext = Depends(get_current_user_context),
 ) -> AuthContext:
-    """Guards operations to Faculty, Coordinator, or Admin roles only (rejects Students)."""
+    """Guards operations to Faculty, Coordinator, HOD, Principal, or Admin roles (rejects Students and Dean)."""
     allowed = {
         UserRole.ADMIN,
         UserRole.CHIEF_COORDINATOR,
-        UserRole.DEAN,
         UserRole.PRINCIPAL,
         UserRole.HOD,
         UserRole.DEPARTMENT_COORDINATOR,
@@ -482,7 +478,7 @@ def require_faculty_or_above(
     if context.role not in allowed:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail=f"Access denied. Requires faculty or administrative privileges, but caller has '{context.role.value}'.",
+            detail=f"Access denied. Requires faculty or scheduling coordinator privileges, but caller has '{context.role.value}'.",
         )
     return context
 
@@ -494,7 +490,7 @@ def require_admin_only(
     if not context.is_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied. Only ADMIN, CHIEF_COORDINATOR, DEAN, or PRINCIPAL can perform this operation.",
+            detail="Access denied. Only ADMIN, CHIEF_COORDINATOR, or PRINCIPAL can perform this operation.",
         )
     return context
 
@@ -502,12 +498,12 @@ def require_admin_only(
 def check_department_access(context: AuthContext, target_department_id: Optional[str]):
     """
     Enforces multi-tenancy department isolation:
-    - Admin, Chief Coordinator, Dean, and Principal have global institution-wide access.
+    - Admin, Chief Coordinator, and Principal have global institution-wide access.
     - Basic Science Coordinator covers Mathematics, Physics, and Chemistry.
     - Department Coordinators and HODs are strictly restricted to their assigned department.
     """
     if context.is_admin:
-        return  # Global access for Admin, Chief Coordinator, Dean, Principal
+        return  # Global access for Admin, Chief Coordinator, Principal
 
     # Fail closed if a non-admin, non-Basic-Science caller has no assigned department
     if not context.is_basic_science_coordinator:

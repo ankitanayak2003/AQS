@@ -31,7 +31,7 @@ def _assert_subject_write_access(auth_ctx: AuthContext, department_id: Optional[
             return
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied: Only Dean, Admin, or Basic Science Coordinator (for Math/Physics/Chemistry) can manage departmentless subjects.",
+            detail="Access denied: Only Institutional Admin or Basic Science Coordinator (for Math/Physics/Chemistry) can manage departmentless subjects.",
         )
     check_department_access(auth_ctx, department_id)
 
@@ -86,6 +86,11 @@ async def list_subjects(
     auth_ctx: AuthContext = Depends(get_current_user_context),
 ):
     """Lists subjects filtered by department, semester, and type with Cache-Aside optimization."""
+    if auth_ctx.is_dean:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Dean role is restricted to Institutional Classrooms & Laboratories management.",
+        )
     actual_offset = getattr(offset, "default", offset) if not isinstance(offset, int) else offset
     actual_limit = getattr(limit, "default", limit) if not isinstance(limit, int) else limit
     actual_semester = getattr(semester, "default", semester) if not isinstance(semester, int) and semester is not None else semester
@@ -138,7 +143,7 @@ async def list_subjects(
         all_subs = await subject_repository.list_all(filters={"semester": actual_semester} if actual_semester else None, limit=1000, offset=0)
         results = [
             s for s in all_subs
-            if is_basic_science_subject_doc(s) or (s.get("semester") in (1, 2)) or (s.get("department_id") in BASIC_SCIENCE_DEPARTMENTS) or s.get("cycle") or s.get("cycles")
+            if is_basic_science_subject_doc(s) or (s.get("department_id") in BASIC_SCIENCE_DEPARTMENTS) or bool(s.get("cycle")) or bool(s.get("cycles"))
         ]
         if actual_semester:
             results = [s for s in results if s.get("semester") == actual_semester]
@@ -204,6 +209,17 @@ async def get_subject(
     auth_ctx: AuthContext = Depends(get_current_user_context),
 ):
     """Fetches subject details by ID with role and department verification and Cache-Aside optimization."""
+    if auth_ctx.is_dean:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Dean role is restricted to Institutional Classrooms & Laboratories management.",
+        )
+    if not auth_ctx.is_admin and not auth_ctx.is_basic_science_coordinator:
+        if not auth_ctx.department_id or not str(auth_ctx.department_id).strip():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Department access violation: Caller has no assigned department.",
+            )
     cache_key = cache_manager.key_subject_detail(subject_id)
     subject = await cache_manager.get(cache_key)
     if subject is None:

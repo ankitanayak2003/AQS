@@ -142,7 +142,7 @@ async def create_soft_constraint(
     if payload.scope_type == "INSTITUTION" and not auth_ctx.is_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Dean or Admin can create institution-wide soft constraints.",
+            detail="Only Institutional Admin or Principal can create institution-wide soft constraints.",
         )
     if payload.scope_type == "BASIC_SCIENCE" and not (auth_ctx.is_admin or auth_ctx.role == UserRole.BASIC_SCIENCE_COORDINATOR):
         raise HTTPException(
@@ -178,7 +178,7 @@ async def update_soft_constraint(
     if scope_type == "INSTITUTION" and not auth_ctx.is_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Dean or Admin can modify institutional constraints.",
+            detail="Only Institutional Admin or Principal can modify institutional constraints.",
         )
     if scope_type == "BASIC_SCIENCE" and not (auth_ctx.is_admin or auth_ctx.role == UserRole.BASIC_SCIENCE_COORDINATOR):
         raise HTTPException(
@@ -214,7 +214,7 @@ async def update_soft_constraint_weight(
     if scope_type == "INSTITUTION" and not auth_ctx.is_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Dean or Admin can modify institutional constraints.",
+            detail="Only Institutional Admin or Principal can modify institutional constraints.",
         )
     if scope_type == "BASIC_SCIENCE" and not (auth_ctx.is_admin or auth_ctx.role == UserRole.BASIC_SCIENCE_COORDINATOR):
         raise HTTPException(
@@ -247,7 +247,7 @@ async def toggle_soft_constraint(
     if scope_type == "INSTITUTION" and not auth_ctx.is_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Dean or Admin can toggle institutional constraints.",
+            detail="Only Institutional Admin or Principal can toggle institutional constraints.",
         )
     if scope_type == "BASIC_SCIENCE" and not (auth_ctx.is_admin or auth_ctx.role == UserRole.BASIC_SCIENCE_COORDINATOR):
         raise HTTPException(
@@ -279,7 +279,7 @@ async def delete_soft_constraint(
     if scope_type == "INSTITUTION" and not auth_ctx.is_admin:
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Dean or Admin can delete institutional constraints.",
+            detail="Only Institutional Admin or Principal can delete institutional constraints.",
         )
     if scope_type == "BASIC_SCIENCE" and not (auth_ctx.is_admin or auth_ctx.role == UserRole.BASIC_SCIENCE_COORDINATOR):
         raise HTTPException(

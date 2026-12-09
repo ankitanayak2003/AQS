@@ -294,7 +294,7 @@ export const InstitutionalClassroomsAndLabs: React.FC = () => {
   };
 
   return (
-    <div className="mt-8 pt-6 border-t border-border-beige">
+    <div className="bg-surface rounded-card border border-border-beige shadow-crisp p-4 sm:p-5">
       {/* Section Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 mb-4">
         <div>

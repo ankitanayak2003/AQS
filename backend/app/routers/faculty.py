@@ -88,7 +88,7 @@ async def list_faculty(
     """
     filters = {}
 
-    if auth_ctx.is_dean or auth_ctx.is_principal or auth_ctx.is_admin:
+    if auth_ctx.is_principal or auth_ctx.is_admin:
         # Global institutional view
         if department_id:
             filters["department_id"] = department_id
@@ -144,7 +144,7 @@ async def get_faculty(
 
     fac_dept = fac.get("department_id")
 
-    if auth_ctx.is_dean or auth_ctx.is_principal or auth_ctx.is_admin or auth_ctx.is_basic_science_coordinator:
+    if auth_ctx.is_principal or auth_ctx.is_admin or auth_ctx.is_basic_science_coordinator:
         return fac
 
     if fac_dept != auth_ctx.department_id:
