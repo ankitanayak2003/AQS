@@ -193,10 +193,9 @@ export function buildCycleTimetableId(params: {
   const semesterNum = params.semester.toLowerCase().includes('even') ? 2 : 1;
   const cleanSection = params.section.replace(/Section\s*/i, '').trim().toUpperCase();
   const { cleanAy, ayUnderscore } = normalizeAcademicYearForId(params.academicYear);
-  const cycTag = params.cycle.trim().toLowerCase();
 
   return {
-    ttId: `tt_${ayUnderscore}_${cycTag}_sem${semesterNum}_sec${cleanSection.toLowerCase()}`,
+    ttId: `tt_${ayUnderscore}_firstyear_sem${semesterNum}_sec${cleanSection.toLowerCase()}`,
     semesterNum,
     departmentId: null,
     cleanAy,

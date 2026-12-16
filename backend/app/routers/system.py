@@ -4,6 +4,7 @@ Provides metadata, system capabilities, and Excel data import services.
 """
 
 from typing import Dict, Any
+import importlib.util
 from fastapi import APIRouter, Depends, status
 from app.core.config import settings
 from app.core.dependencies import require_coordinator_or_admin, require_admin_only, AuthContext
@@ -28,7 +29,11 @@ async def get_system_info():
             "lab_continuity_solver": True,
             "excel_data_importer": True,
             "lab_batch_management": True,
-            "gemini_assistant_enabled": bool(settings.GEMINI_API_KEY),
+            "gemini_assistant_enabled": bool(
+                settings.GEMINI_API_KEY
+                and str(settings.GEMINI_API_KEY).strip()
+                and importlib.util.find_spec("google.genai") is not None
+            ),
         },
         "supported_roles": [
             "Dean",
@@ -85,7 +90,7 @@ async def inspect_excel_files(
 )
 async def import_excel_data(
     payload: ExcelImportRequest,
-    auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
+    auth_ctx: AuthContext = Depends(require_admin_only),
 ) -> ImportSummaryReport:
     report = await excel_importer.execute_import(
         dry_run=payload.dry_run,

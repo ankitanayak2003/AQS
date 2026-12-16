@@ -8,9 +8,8 @@ from app.repositories import lab_repository
 from app.core.config import settings
 from app.core.cache import cache_manager
 from app.core.dependencies import (
-    require_coordinator_or_admin,
+    require_dean_or_admin,
     get_optional_user_context,
-    check_department_access,
     AuthContext,
 )
 
@@ -20,10 +19,9 @@ router = APIRouter(prefix="/api/v1/labs", tags=["Labs"])
 @router.post("/", response_model=Lab, status_code=status.HTTP_201_CREATED)
 async def create_lab(
     payload: LabCreate,
-    auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
+    auth_ctx: AuthContext = Depends(require_dean_or_admin),
 ):
-    """Registers an engineering lab facility for a department."""
-    check_department_access(auth_ctx, payload.department_id)
+    """Registers an engineering lab facility. Restricted to Dean and institutional administrators."""
     created = await lab_repository.create(payload.id, payload.model_dump())
     await cache_manager.invalidate_facilities()
     return created
@@ -73,14 +71,10 @@ async def get_lab(
 async def update_lab(
     lab_id: str,
     payload: LabUpdate,
-    auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
+    auth_ctx: AuthContext = Depends(require_dean_or_admin),
 ):
-    """Updates lab configuration with department access check."""
-    existing = await lab_repository.get_or_raise(lab_id)
-    check_department_access(auth_ctx, existing.get("department_id"))
-    if payload.department_id:
-        check_department_access(auth_ctx, payload.department_id)
-
+    """Updates lab configuration. Restricted to Dean and institutional administrators."""
+    await lab_repository.get_or_raise(lab_id)
     updated = await lab_repository.update(lab_id, payload.model_dump(exclude_unset=True))
     await cache_manager.invalidate_facilities()
     return updated
@@ -89,10 +83,9 @@ async def update_lab(
 @router.delete("/{lab_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_lab(
     lab_id: str,
-    auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
+    auth_ctx: AuthContext = Depends(require_dean_or_admin),
 ):
-    """Deletes a laboratory, verifying no active slots are assigned."""
-    existing = await lab_repository.get_or_raise(lab_id)
-    check_department_access(auth_ctx, existing.get("department_id"))
+    """Deletes a laboratory, verifying no active slots are assigned. Restricted to Dean and administrators."""
+    await lab_repository.get_or_raise(lab_id)
     await lab_repository.delete(lab_id)
     await cache_manager.invalidate_facilities()

@@ -336,31 +336,33 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
         const target = placements.find((p) => p.id === moveId);
         if (!target) return;
 
-        // Check collision at new slot
-        const collision = placements.find(
-          (p) =>
-            p.id !== moveId &&
-            p.day === day &&
-            Math.max(p.startPeriod, startPeriod) <
-              Math.min(p.startPeriod + p.duration, startPeriod + target.duration)
+        // Remove ALL overlapping placements at destination (whole-section or matching batch)
+        const targetBatch = String((target as any).batch || 'WHOLE_SECTION').toUpperCase();
+        const overlappingIds = new Set(
+          placements
+            .filter((p) => {
+              if (p.id === moveId || p.day !== day) return false;
+              const overlapsTime =
+                Math.max(p.startPeriod, startPeriod) <
+                Math.min(p.startPeriod + p.duration, startPeriod + target.duration);
+              if (!overlapsTime) return false;
+              const pBatch = String((p as any).batch || 'WHOLE_SECTION').toUpperCase();
+              return targetBatch === 'WHOLE_SECTION' || pBatch === 'WHOLE_SECTION' || targetBatch === pBatch;
+            })
+            .map((p) => p.id)
         );
 
-        if (collision) {
-          isDirtyRef.current = true;
-          setPlacements((prev) =>
-            prev.filter((p) => p.id !== collision.id).map((p) =>
-              p.id === moveId ? { ...p, day, startPeriod } : p
-            )
-          );
+        isDirtyRef.current = true;
+        setPlacements((prev) =>
+          prev
+            .filter((p) => !overlappingIds.has(p.id))
+            .map((p) => (p.id === moveId ? { ...p, day, startPeriod } : p))
+        );
+        if (overlappingIds.size > 0) {
           setToastMsg({
             type: 'info',
-            text: `Moved "${target.subjectCode}" to ${day} Period ${startPeriod}. Replaced overlapping cell.`,
+            text: `Moved "${target.subjectCode || target.subjectName}" to ${day} Period ${startPeriod}. Replaced ${overlappingIds.size} overlapping placement(s).`,
           });
-        } else {
-          isDirtyRef.current = true;
-          setPlacements((prev) =>
-            prev.map((p) => (p.id === moveId ? { ...p, day, startPeriod } : p))
-          );
         }
       } else if (data.type === 'TRAY_SUBJECT') {
         const sub: BasicScienceSubject = data.subject;
@@ -583,13 +585,17 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
       }
 
       if (!res || res.status === 'INFEASIBLE' || !res.slots || res.slots.length === 0) {
+        const partialReason = res?.unscheduled_sessions?.find((session) => session.reason)?.reason;
         const errorReason =
+          partialReason ||
           res?.diagnostics?.reason ||
           res?.validation_messages?.[0] ||
           'Timetable generation is infeasible with current lab, room, or workload constraints.';
         setToastMsg({
-          type: 'error',
-          text: `Timetable generation was infeasible: ${errorReason}`,
+          type: res?.is_complete === false ? 'info' : 'error',
+          text: res?.is_complete === false
+            ? `No sessions were scheduled. ${res.unscheduled_session_count} of ${res.required_session_count} required sessions remain unscheduled: ${errorReason}`
+            : `Timetable generation was infeasible: ${errorReason}`,
         });
         return;
       }
@@ -609,12 +615,19 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
           subjectId: s.subject_id,
           subjectCode: matchedSub?.code || s.subject_id || '',
           subjectName: matchedSub?.name || s.subject_name || s.allocation_notes || s.subject_id,
+          facultyId: s.faculty_id && s.faculty_id !== 'fac_unassigned' ? s.faculty_id : undefined,
+          coFacultyIds: Array.isArray(s.co_faculty_ids) ? s.co_faculty_ids : undefined,
           facultyName: s.faculty_name || s.faculty_id || matchedSub?.facultyNames?.join(', ') || 'Assigned Faculty',
           room: s.lab_id
             ? `${cycle} Lab (${s.lab_id})`
             : (s.room_name || (s.room_id && !s.room_id.toLowerCase().includes('provisional') ? s.room_id : `${cycle} Classroom`)),
+          roomId: s.room_id && s.room_id !== 'room_default' ? s.room_id : undefined,
+          labId: s.lab_id || undefined,
           isMerged: Boolean(s.is_lab || (s.duration_slots && s.duration_slots >= 2)),
-        };
+          is_practical: Boolean(s.is_practical ?? s.is_lab ?? false),
+          is_lab: Boolean(s.is_lab ?? false),
+          batch: s.batch ?? null,
+        } as BasicSciencePlacement & { batch?: string | null };
       });
 
       isDirtyRef.current = true;
@@ -623,10 +636,18 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
       setClashes([]);
       setHasRunClashCheck(false);
 
-      setToastMsg({
-        type: 'success',
-        text: `Successfully generated ${cycle} Cycle timetable with ${mappedPlacements.length} slots via OR-Tools CP-SAT! Click "Save Draft" to persist.`,
-      });
+      const firstUnscheduledReason = res.unscheduled_sessions?.find((session) => session.reason)?.reason;
+      setToastMsg(
+        res.is_complete
+          ? {
+              type: 'success',
+              text: `Successfully generated the complete ${cycle} Cycle timetable with ${mappedPlacements.length} slots. Click "Save Draft" to persist.`,
+            }
+          : {
+              type: 'info',
+              text: `Partial DRAFT: ${res.scheduled_session_count} of ${res.required_session_count} required sessions scheduled (${res.scheduled_hours}/${res.required_hours} hours); ${res.unscheduled_session_count} remain unscheduled.${firstUnscheduledReason ? ` ${firstUnscheduledReason}` : ''}`,
+            },
+      );
     } catch (err: any) {
       console.error('Failed to generate Basic Science timetable:', err);
       setToastMsg({
@@ -1217,8 +1238,8 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
               {DAYS.map((day) => {
                 const dayPlacements = placements.filter((p) => p.day === day);
 
-                const getPlacementAt = (period: number) => {
-                  return dayPlacements.find((p) => p.startPeriod === period);
+                const getPlacementsAt = (period: number) => {
+                  return dayPlacements.filter((p) => p.startPeriod === period);
                 };
 
                 const isCoveredByPrevious = (period: number) => {
@@ -1228,85 +1249,105 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
                 };
 
                 const renderPeriodCell = (period: number) => {
-                  if (isCoveredByPrevious(period)) {
+                  const cellPlacements = getPlacementsAt(period);
+                  if (cellPlacements.length === 0 && isCoveredByPrevious(period)) {
                     return null;
                   }
 
-                  const placement = getPlacementAt(period);
                   const cellKey = `${day}-${period}`;
                   const isHovered = dragOverCell === cellKey;
 
-                  if (placement) {
-                    const clashing = isClashingPlacement(placement.id);
-                    const colSpan = placement.duration || 1;
+                  if (cellPlacements.length > 0) {
+                    const batches = cellPlacements.map((p) => String((p as any).batch || 'WHOLE_SECTION').toUpperCase());
+                    const hasDuplicateConflict =
+                      cellPlacements.length > 1 &&
+                      (batches.includes('WHOLE_SECTION') || new Set(batches).size !== batches.length);
+                    const colSpan = Math.max(...cellPlacements.map((p) => p.duration || 1));
 
                     return (
                       <td
-                        key={period}
+                        key={cellKey}
                         colSpan={colSpan}
-                        className={`p-1 border border-black align-top bg-white transition-colors ${
-                          clashing ? 'bg-rose-50' : 'bg-white'
+                        className={`p-1 border border-black align-top transition-colors ${
+                          hasDuplicateConflict || cellPlacements.some((p) => isClashingPlacement(p.id))
+                            ? 'bg-rose-50'
+                            : 'bg-white'
                         }`}
                       >
-                        <div
-                          draggable={!isFinalized}
-                          onDragStart={(e) => handlePlacementDragStart(e, placement)}
-                          className={`group relative p-1.5 rounded border transition-all h-full min-h-[54px] flex flex-col justify-between ${
-                            clashing
-                              ? 'border-rose-600 bg-rose-50 text-rose-950 shadow-crisp'
-                              : 'border-neutral-300 bg-white hover:border-[#993366] text-black shadow-xs'
-                          } ${isFinalized ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'}`}
-                          title={`Draggable Subject Slot:\n${placement.subjectName}\nFaculty: ${placement.facultyName}${placement.room && placement.room !== 'AB-101' && placement.room !== 'AB-103' && !placement.room.toLowerCase().includes('provisional') ? `\nVenue: ${placement.room}` : ''}`}
-                        >
-                          {/* Top Row: Subject Code + Delete Button */}
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="font-mono font-bold text-[#4A1525] text-xs flex items-center gap-1">
-                              {placement.subjectCode || placement.subjectName}
-                            </span>
-                            {!isFinalized && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleRemovePlacement(placement.id);
-                                }}
-                                className="opacity-0 group-hover:opacity-100 p-0.5 text-neutral-400 hover:text-rose-600 rounded transition-opacity"
-                                title="Remove placement"
+                        {hasDuplicateConflict && (
+                          <div className="mb-1 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-bold">
+                            Slot Conflict: {cellPlacements.length} overlapping entries
+                          </div>
+                        )}
+                        <div className="space-y-1">
+                          {cellPlacements.map((placement) => {
+                            const clashing = isClashingPlacement(placement.id) || hasDuplicateConflict;
+                            const batchTag = (placement as any).batch;
+                            return (
+                              <div
+                                key={placement.id}
+                                draggable={!isFinalized}
+                                onDragStart={(e) => handlePlacementDragStart(e, placement)}
+                                className={`group relative p-1.5 rounded border transition-all min-h-[54px] flex flex-col justify-between ${
+                                  clashing
+                                    ? 'border-rose-600 bg-rose-50 text-rose-950 shadow-crisp'
+                                    : 'border-neutral-300 bg-white hover:border-[#993366] text-black shadow-xs'
+                                } ${isFinalized ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'}`}
+                                title={`Draggable Subject Slot:\n${placement.subjectName}\nFaculty: ${placement.facultyName}${placement.room && placement.room !== 'AB-101' && placement.room !== 'AB-103' && !placement.room.toLowerCase().includes('provisional') ? `\nVenue: ${placement.room}` : ''}`}
                               >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            )}
-                          </div>
+                                <div className="flex items-center justify-between gap-1">
+                                  <span className="font-mono font-bold text-[#4A1525] text-xs flex items-center gap-1">
+                                    {placement.subjectCode || placement.subjectName}
+                                    {batchTag && (
+                                      <span className="text-[9px] px-1 rounded bg-neutral-100 text-neutral-700 font-semibold">
+                                        {batchTag}
+                                      </span>
+                                    )}
+                                  </span>
+                                  {!isFinalized && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleRemovePlacement(placement.id);
+                                      }}
+                                      className="opacity-0 group-hover:opacity-100 p-0.5 text-neutral-400 hover:text-rose-600 rounded transition-opacity"
+                                      title="Remove placement"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
 
-                          {/* Middle: Subject Name */}
-                          <div
-                            className="text-[10px] font-medium text-black leading-tight line-clamp-2 my-0.5"
-                            title={placement.subjectName}
-                          >
-                            {placement.subjectName}
-                          </div>
+                                <div
+                                  className="text-[10px] font-medium text-black leading-tight line-clamp-2 my-0.5"
+                                  title={placement.subjectName}
+                                >
+                                  {placement.subjectName}
+                                </div>
 
-                          {/* Bottom: Faculty & Venue */}
-                          <div className="flex items-center justify-between text-[9px] text-neutral-700 font-mono pt-0.5 border-t border-neutral-200 mt-0.5">
-                            <span
-                              className="truncate font-semibold text-black max-w-[70px]"
-                              title={placement.facultyName}
-                            >
-                              {placement.facultyName}
-                            </span>
-                            {placement.room && placement.room.trim() && placement.room !== 'AB-101' && placement.room !== 'AB-103' && !placement.room.toLowerCase().includes('provisional') && (
-                              <span className="text-[8px] px-1 py-0.2 rounded bg-neutral-100 text-neutral-600 ml-0.5 truncate max-w-[65px]">
-                                {placement.room}
-                              </span>
-                            )}
-                          </div>
+                                <div className="flex items-center justify-between text-[9px] text-neutral-700 font-mono pt-0.5 border-t border-neutral-200 mt-0.5">
+                                  <span
+                                    className="truncate font-semibold text-black max-w-[70px]"
+                                    title={placement.facultyName}
+                                  >
+                                    {placement.facultyName}
+                                  </span>
+                                  {placement.room && placement.room.trim() && placement.room !== 'AB-101' && placement.room !== 'AB-103' && !placement.room.toLowerCase().includes('provisional') && (
+                                    <span className="text-[8px] px-1 py-0.2 rounded bg-neutral-100 text-neutral-600 ml-0.5 truncate max-w-[65px]">
+                                      {placement.room}
+                                    </span>
+                                  )}
+                                </div>
 
-                          {/* Clash badge */}
-                          {clashing && (
-                            <div className="absolute top-1 right-1 px-1.5 py-0.2 rounded bg-rose-600 text-white font-mono text-[8px] font-bold flex items-center gap-0.5 shadow-sm">
-                              <span>⚠️ Clash</span>
-                            </div>
-                          )}
+                                {isClashingPlacement(placement.id) && (
+                                  <div className="absolute top-1 right-1 px-1.5 py-0.2 rounded bg-rose-600 text-white font-mono text-[8px] font-bold flex items-center gap-0.5 shadow-sm">
+                                    <span>⚠️ Clash</span>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       </td>
                     );

@@ -66,6 +66,65 @@ async def get_constraint_catalogue(
     }
 
 
+_VALID_CONSTRAINT_SCOPES = {"INSTITUTION", "BASIC_SCIENCE", "DEPARTMENT"}
+
+
+def _authorize_constraint_scope(
+    auth_ctx: AuthContext,
+    scope_type_raw: Optional[str],
+    scope_id_raw: Optional[str],
+    action_label: str = "modify",
+) -> tuple[str, str]:
+    """Normalizes and enforces RBAC on constraint scope_type and scope_id."""
+    scope_type = str(scope_type_raw or "").strip().upper()
+    if scope_type not in _VALID_CONSTRAINT_SCOPES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unsupported constraint scope_type '{scope_type_raw}'. Must be INSTITUTION, BASIC_SCIENCE, or DEPARTMENT.",
+        )
+
+    scope_id = str(scope_id_raw or "").strip()
+
+    if scope_type == "INSTITUTION":
+        if not auth_ctx.is_admin:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Only Institutional Admin or Principal can {action_label} institution-wide soft constraints.",
+            )
+        if not scope_id:
+            scope_id = "ALL"
+        elif scope_id.upper() != "ALL":
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail="Institutional constraints must use scope_id 'ALL'.",
+            )
+        return scope_type, "ALL"
+
+    if scope_type == "BASIC_SCIENCE":
+        if not (auth_ctx.is_admin or auth_ctx.is_basic_science_coordinator):
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Only Basic Science Coordinator or Admin can {action_label} Basic Science cycle soft constraints.",
+            )
+        if not scope_id:
+            scope_id = "BASIC_SCIENCE"
+        elif scope_id.upper() == "ALL" and not auth_ctx.is_admin:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Non-administrators cannot assign scope_id 'ALL' to Basic Science constraints.",
+            )
+        return scope_type, scope_id
+
+    # scope_type == "DEPARTMENT"
+    if not scope_id or scope_id.upper() == "ALL":
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Department-scoped constraints require a specific department identifier.",
+        )
+    check_department_access(auth_ctx, scope_id)
+    return scope_type, scope_id
+
+
 @router.get("/active", response_model=List[SoftConstraint])
 async def get_active_constraints_for_scope(
     department_id: Optional[str] = None,
@@ -76,8 +135,16 @@ async def get_active_constraints_for_scope(
     for the current user's scope, factoring in institutional defaults and department overrides.
     """
     target_dept = department_id
-    if not auth_ctx.is_admin and auth_ctx.department_id:
-        target_dept = auth_ctx.department_id
+    if not auth_ctx.is_admin:
+        if auth_ctx.is_basic_science_coordinator:
+            if department_id is not None:
+                check_department_access(auth_ctx, department_id)
+                target_dept = department_id
+            else:
+                target_dept = auth_ctx.department_id
+        else:
+            check_department_access(auth_ctx, auth_ctx.department_id)
+            target_dept = auth_ctx.department_id
 
     active = await constraint_manager.get_active_constraints(department_id=target_dept)
     return [SoftConstraint(**r) for r in active]
@@ -94,12 +161,35 @@ async def get_constraint_audit_history(
     """
     Retrieves persistent audit history log of soft-constraint additions, modifications, and toggles.
     """
+    norm_scope_type = str(scope_type).strip().upper() if scope_type is not None else None
+    if norm_scope_type is not None and norm_scope_type not in _VALID_CONSTRAINT_SCOPES:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Unsupported constraint scope_type '{scope_type}'.",
+        )
+
     target_scope_id = scope_id
-    if not auth_ctx.is_admin and auth_ctx.department_id and (scope_type == "DEPARTMENT" or not scope_type):
-        target_scope_id = auth_ctx.department_id
+    if not auth_ctx.is_admin:
+        if auth_ctx.is_basic_science_coordinator:
+            if norm_scope_type == "INSTITUTION":
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="Only Institutional Admin or Principal can inspect institutional constraint audit history.",
+                )
+            if norm_scope_type == "DEPARTMENT" and scope_id is not None:
+                check_department_access(auth_ctx, scope_id)
+        else:
+            check_department_access(auth_ctx, auth_ctx.department_id)
+            if norm_scope_type in ("INSTITUTION", "BASIC_SCIENCE"):
+                raise HTTPException(
+                    status_code=status.HTTP_403_FORBIDDEN,
+                    detail="You are only authorized to inspect your own department's constraint audit history.",
+                )
+            norm_scope_type = "DEPARTMENT"
+            target_scope_id = auth_ctx.department_id
 
     entries = await constraint_audit_repository.list_audit_entries(
-        scope_type=scope_type,
+        scope_type=norm_scope_type,
         scope_id=target_scope_id,
         constraint_id=constraint_id,
         limit=limit,
@@ -119,8 +209,16 @@ async def list_soft_constraints(
     Lists soft constraints. Coordinators view institutional rules plus their own departmental rules.
     """
     target_dept = department_id
-    if not auth_ctx.is_admin and auth_ctx.department_id:
-        target_dept = auth_ctx.department_id
+    if not auth_ctx.is_admin:
+        if auth_ctx.is_basic_science_coordinator:
+            if department_id is not None:
+                check_department_access(auth_ctx, department_id)
+                target_dept = department_id
+            else:
+                target_dept = auth_ctx.department_id
+        else:
+            check_department_access(auth_ctx, auth_ctx.department_id)
+            target_dept = auth_ctx.department_id
 
     raw = await constraint_manager.list_all_constraints(
         department_id=target_dept,
@@ -139,26 +237,34 @@ async def create_soft_constraint(
     Creates or registers a soft constraint.
     Department coordinators can only create rules scoped to their department.
     """
-    if payload.scope_type == "INSTITUTION" and not auth_ctx.is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Institutional Admin or Principal can create institution-wide soft constraints.",
-        )
-    if payload.scope_type == "BASIC_SCIENCE" and not (auth_ctx.is_admin or auth_ctx.role == UserRole.BASIC_SCIENCE_COORDINATOR):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Basic Science Coordinator or Admin can create Basic Science cycle soft constraints.",
-        )
-    if payload.scope_type == "DEPARTMENT" and payload.scope_id != "ALL":
-        check_department_access(auth_ctx, payload.scope_id)
+    from app.repositories import soft_constraint_repository
+
+    norm_scope_type, norm_scope_id = _authorize_constraint_scope(
+        auth_ctx, payload.scope_type, payload.scope_id, action_label="create"
+    )
+
+    if payload.id:
+        existing = await soft_constraint_repository.get_by_id(payload.id)
+        if existing:
+            _authorize_constraint_scope(
+                auth_ctx,
+                existing.get("scope_type", "INSTITUTION"),
+                existing.get("scope_id", "ALL"),
+                action_label="overwrite",
+            )
 
     data = payload.model_dump()
-    saved = await constraint_manager.save_constraint(
-        data,
-        user_id=auth_ctx.uid,
-        user_role=auth_ctx.role.value if hasattr(auth_ctx.role, "value") else str(auth_ctx.role),
-        action="CREATE",
-    )
+    data["scope_type"] = norm_scope_type
+    data["scope_id"] = norm_scope_id
+    try:
+        saved = await constraint_manager.save_constraint(
+            data,
+            user_id=auth_ctx.uid,
+            user_role=auth_ctx.role.value if hasattr(auth_ctx.role, "value") else str(auth_ctx.role),
+            action="CREATE",
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve)) from ve
     return SoftConstraint(**saved)
 
 
@@ -168,34 +274,38 @@ async def update_soft_constraint(
     payload: SoftConstraintUpdate,
     auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
 ):
-    """Updates an existing soft constraint with RBAC protection."""
+    """Updates an existing soft constraint with RBAC protection on both source and destination scopes."""
     from app.repositories import soft_constraint_repository
     existing = await soft_constraint_repository.get_or_raise(constraint_id)
 
-    scope_type = existing.get("scope_type", "INSTITUTION")
-    scope_id = existing.get("scope_id", "ALL")
-
-    if scope_type == "INSTITUTION" and not auth_ctx.is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Institutional Admin or Principal can modify institutional constraints.",
-        )
-    if scope_type == "BASIC_SCIENCE" and not (auth_ctx.is_admin or auth_ctx.role == UserRole.BASIC_SCIENCE_COORDINATOR):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Basic Science Coordinator or Admin can modify Basic Science constraints.",
-        )
-    if scope_type == "DEPARTMENT" and scope_id != "ALL":
-        check_department_access(auth_ctx, scope_id)
+    src_scope_type, src_scope_id = _authorize_constraint_scope(
+        auth_ctx,
+        existing.get("scope_type", "INSTITUTION"),
+        existing.get("scope_id", "ALL"),
+        action_label="modify",
+    )
 
     updates = payload.model_dump(exclude_unset=True)
+    if "scope_type" in updates or "scope_id" in updates:
+        dst_scope_type, dst_scope_id = _authorize_constraint_scope(
+            auth_ctx,
+            updates.get("scope_type", src_scope_type),
+            updates.get("scope_id", src_scope_id),
+            action_label="move to",
+        )
+        updates["scope_type"] = dst_scope_type
+        updates["scope_id"] = dst_scope_id
+
     merged = {**existing, **updates}
-    saved = await constraint_manager.save_constraint(
-        merged,
-        user_id=auth_ctx.uid,
-        user_role=auth_ctx.role.value if hasattr(auth_ctx.role, "value") else str(auth_ctx.role),
-        action="UPDATE",
-    )
+    try:
+        saved = await constraint_manager.save_constraint(
+            merged,
+            user_id=auth_ctx.uid,
+            user_role=auth_ctx.role.value if hasattr(auth_ctx.role, "value") else str(auth_ctx.role),
+            action="UPDATE",
+        )
+    except ValueError as ve:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(ve)) from ve
     return SoftConstraint(**saved)
 
 
@@ -208,21 +318,12 @@ async def update_soft_constraint_weight(
     """Quick endpoint for modifying a constraint's optimization objective weight."""
     from app.repositories import soft_constraint_repository
     existing = await soft_constraint_repository.get_or_raise(constraint_id)
-    scope_type = existing.get("scope_type", "INSTITUTION")
-    scope_id = existing.get("scope_id", "ALL")
-
-    if scope_type == "INSTITUTION" and not auth_ctx.is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Institutional Admin or Principal can modify institutional constraints.",
-        )
-    if scope_type == "BASIC_SCIENCE" and not (auth_ctx.is_admin or auth_ctx.role == UserRole.BASIC_SCIENCE_COORDINATOR):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Basic Science Coordinator or Admin can modify Basic Science constraints.",
-        )
-    if scope_type == "DEPARTMENT" and scope_id != "ALL":
-        check_department_access(auth_ctx, scope_id)
+    _authorize_constraint_scope(
+        auth_ctx,
+        existing.get("scope_type", "INSTITUTION"),
+        existing.get("scope_id", "ALL"),
+        action_label="modify",
+    )
 
     saved = await constraint_manager.save_constraint(
         {**existing, "weight": payload.weight},
@@ -241,21 +342,12 @@ async def toggle_soft_constraint(
     """Toggles enabled status on/off without deleting the constraint definition."""
     from app.repositories import soft_constraint_repository
     existing = await soft_constraint_repository.get_or_raise(constraint_id)
-    scope_type = existing.get("scope_type", "INSTITUTION")
-    scope_id = existing.get("scope_id", "ALL")
-
-    if scope_type == "INSTITUTION" and not auth_ctx.is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Institutional Admin or Principal can toggle institutional constraints.",
-        )
-    if scope_type == "BASIC_SCIENCE" and not (auth_ctx.is_admin or auth_ctx.role == UserRole.BASIC_SCIENCE_COORDINATOR):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Basic Science Coordinator or Admin can toggle Basic Science constraints.",
-        )
-    if scope_type == "DEPARTMENT" and scope_id != "ALL":
-        check_department_access(auth_ctx, scope_id)
+    _authorize_constraint_scope(
+        auth_ctx,
+        existing.get("scope_type", "INSTITUTION"),
+        existing.get("scope_id", "ALL"),
+        action_label="toggle",
+    )
 
     saved = await constraint_manager.toggle_constraint(
         constraint_id,
@@ -273,21 +365,12 @@ async def delete_soft_constraint(
     """Deletes a soft constraint with persistent audit trail for undo."""
     from app.repositories import soft_constraint_repository
     existing = await soft_constraint_repository.get_or_raise(constraint_id)
-    scope_type = existing.get("scope_type", "INSTITUTION")
-    scope_id = existing.get("scope_id", "ALL")
-
-    if scope_type == "INSTITUTION" and not auth_ctx.is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Institutional Admin or Principal can delete institutional constraints.",
-        )
-    if scope_type == "BASIC_SCIENCE" and not (auth_ctx.is_admin or auth_ctx.role == UserRole.BASIC_SCIENCE_COORDINATOR):
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Basic Science Coordinator or Admin can delete Basic Science constraints.",
-        )
-    if scope_type == "DEPARTMENT" and scope_id != "ALL":
-        check_department_access(auth_ctx, scope_id)
+    _authorize_constraint_scope(
+        auth_ctx,
+        existing.get("scope_type", "INSTITUTION"),
+        existing.get("scope_id", "ALL"),
+        action_label="delete",
+    )
 
     await constraint_manager.delete_constraint(
         constraint_id,
@@ -338,11 +421,24 @@ async def apply_constraint_operation(
 async def revert_last_constraint_change(
     auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
 ):
-    """Reverts the most recent soft-constraint operation."""
+    """Reverts the most recent soft-constraint operation within the caller's authorized scope."""
     user_role_str = auth_ctx.role.value if hasattr(auth_ctx.role, "value") else str(auth_ctx.role)
+    if auth_ctx.is_admin:
+        eff_scope_type = None
+        eff_scope_id = None
+    elif auth_ctx.is_basic_science_coordinator:
+        eff_scope_type = "BASIC_SCIENCE"
+        eff_scope_id = auth_ctx.department_id
+    else:
+        check_department_access(auth_ctx, auth_ctx.department_id)
+        eff_scope_type = "DEPARTMENT"
+        eff_scope_id = auth_ctx.department_id
+
     reverted = await constraint_manager.revert_last_change(
         user_id=auth_ctx.uid,
         user_role=user_role_str,
+        scope_type=eff_scope_type,
+        scope_id=eff_scope_id,
         department_id=auth_ctx.department_id,
     )
     if not reverted:

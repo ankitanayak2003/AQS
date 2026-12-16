@@ -17,8 +17,7 @@ import {
 } from '../services/firebase';
 import {
   AuthenticatedUser,
-  mapBackendRoleToUiRole,
-  mapUiRoleToBackendRole,
+  resolveAuthenticatedIdentity,
   sanitizeFirebaseAuthError,
 } from '../utils/authMapping';
 import { UserRole } from '../types/auth';
@@ -86,42 +85,24 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         window.sessionStorage.setItem('aqs_auth_token', idToken);
       }
 
-      // Candidate role from explicit login selection or stored active session
-      const candidateUiRole =
-        selectedUiRole ||
-        (typeof window !== 'undefined'
+      const storedUiRole =
+        typeof window !== 'undefined'
           ? (window.sessionStorage.getItem('aqs_selected_ui_role') as UserRole | null)
-          : null);
+          : null;
 
-      const candidateBackendRole = candidateUiRole ? mapUiRoleToBackendRole(candidateUiRole) : null;
-      if (candidateBackendRole) {
-        setActiveRole(candidateBackendRole);
-      }
+      const verifiedUser = await resolveAuthenticatedIdentity({
+        idToken,
+        fallbackDisplayName: fbUser.displayName,
+        selectedUiRole,
+        storedUiRole,
+        getAuthenticatedMe: aqsApi.getAuthenticatedMe,
+        validateSelectedRole: aqsApi.validateSelectedRole,
+        setActiveRole,
+      });
 
-      const me = await aqsApi.getAuthenticatedMe(idToken, candidateBackendRole || undefined);
-      const uiRole = mapBackendRoleToUiRole(me.role);
-      if (!me.is_active || !uiRole) {
-        throw new Error('Your account is inactive. Please contact the administrator.');
-      }
-
-      // Establish verified active role in session
-      setActiveRole(me.role);
       if (typeof window !== 'undefined') {
-        window.sessionStorage.setItem('aqs_selected_ui_role', uiRole);
+        window.sessionStorage.setItem('aqs_selected_ui_role', verifiedUser.role);
       }
-
-      const verifiedUser: AuthenticatedUser = {
-        uid: me.uid,
-        email: me.email,
-        displayName: me.display_name || fbUser.displayName || me.email,
-        backendRole: me.role,
-        role: uiRole,
-        departmentId: me.department_id ?? null,
-        departmentCode: me.department_code ?? null,
-        departmentName: me.department_name ?? null,
-        isActive: me.is_active,
-        assignedRoles: me.assigned_roles,
-      };
 
       // Display/scope convenience only — backend never trusts localStorage
       persistDisplayDepartmentScope(verifiedUser.departmentId);

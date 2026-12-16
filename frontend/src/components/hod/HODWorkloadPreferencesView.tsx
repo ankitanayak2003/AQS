@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   Scale,
   Sliders,
@@ -12,16 +12,50 @@ import {
   Check,
   RotateCcw,
   Info,
+  Edit3,
+  History,
 } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
+import { useAuth } from '../../context/AuthContext';
+import { aqsApi } from '../../services/api';
 import { FacultyAdditionalDuty, FinalizedPreferenceItem } from '../../data/workflowDemoData';
 
 export const HODWorkloadPreferencesView: React.FC = () => {
   const {
     departmentFaculty,
+    deptSubjects,
     updateFacultyDuties,
     updateDepartmentFacultyFinalizedPreferences,
   } = useWorkflow();
+  const { currentUser } = useAuth();
+
+  // Live backend preferences indexed by faculty_id
+  const [livePrefsByFaculty, setLivePrefsByFaculty] = useState<Record<string, any>>({});
+  const [modifyModalOpen, setModifyModalOpen] = useState(false);
+  const [modifyRanks, setModifyRanks] = useState<[string, string, string]>(['', '', '']);
+  const [modifyComments, setModifyComments] = useState('');
+  const [showHistory, setShowHistory] = useState(false);
+  const [isReviewSubmitting, setIsReviewSubmitting] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    aqsApi
+      .getPreferences(currentUser?.departmentId || undefined)
+      .then((list) => {
+        if (!active || !Array.isArray(list)) return;
+        const map: Record<string, any> = {};
+        list.forEach((p) => {
+          if (p?.faculty_id) map[p.faculty_id] = p;
+        });
+        setLivePrefsByFaculty(map);
+      })
+      .catch(() => {
+        /* Fallback to WorkflowContext state */
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.departmentId]);
 
   // Selected faculty for Section B preferences review
   const [selectedPrefFacultyId, setSelectedPrefFacultyId] = useState<string>(
@@ -87,23 +121,104 @@ export const HODWorkloadPreferencesView: React.FC = () => {
     }
   };
 
-  // Handle finalize preferences for a faculty member
-  const handleFinalizePreferences = (facId: string) => {
+  const activeLivePref = activePrefFaculty ? livePrefsByFaculty[activePrefFaculty.id] : null;
+  const activeLiveStatus = String(activeLivePref?.status || '').toUpperCase();
+  const isActiveFacultyApproved = Boolean(
+    ['APPROVED', 'MODIFIED_AND_APPROVED', 'FINALIZED', 'ACCEPTED'].includes(activeLiveStatus) ||
+      (activePrefFaculty?.finalizedPreferences || []).length > 0
+  );
+
+  // Open Modify & Approve modal
+  const handleOpenModifyModal = () => {
+    if (!activePrefFaculty) return;
+    const sourcePrefs =
+      activeLivePref?.hod_modified_preferences?.length
+        ? activeLivePref.hod_modified_preferences
+        : activeLivePref?.preferences?.length
+        ? activeLivePref.preferences
+        : activePrefFaculty.preferences || [];
+    const r1 = sourcePrefs[0]?.subject_id || sourcePrefs[0]?.subjectCode || '';
+    const r2 = sourcePrefs[1]?.subject_id || sourcePrefs[1]?.subjectCode || '';
+    const r3 = sourcePrefs[2]?.subject_id || sourcePrefs[2]?.subjectCode || '';
+    setModifyRanks([r1, r2, r3]);
+    setModifyComments(activeLivePref?.hod_comments || '');
+    setModifyModalOpen(true);
+  };
+
+  // Handle approve (or re-approve) preferences for a faculty member
+  const handleFinalizePreferences = async (facId: string) => {
     const fac = departmentFaculty.find((f) => f.id === facId);
     if (!fac) return;
+    const livePref = livePrefsByFaculty[facId];
+    setIsReviewSubmitting(true);
+    try {
+      if (livePref?.id) {
+        const updated = await aqsApi.reviewPreference(livePref.id, {
+          status: 'APPROVED',
+          hod_comments: 'Approved by HOD.',
+        });
+        setLivePrefsByFaculty((prev) => ({ ...prev, [facId]: updated }));
+      }
+    } catch {
+      /* Continue updating local workflow view */
+    } finally {
+      setIsReviewSubmitting(false);
+    }
 
-    // Convert submitted preferences into finalized preferences
     const finalized: FinalizedPreferenceItem[] = fac.preferences.map((p) => ({
       priority: p.priority,
       subjectCode: p.subjectCode,
       subjectTitle: p.subjectTitle,
-      approvedBy: 'Dr. Vasudeva (HOD)',
+      approvedBy: currentUser?.displayName || 'HOD',
       approvedAt: new Date().toISOString().split('T')[0],
       matchType: 'Preference Match',
     }));
 
     updateDepartmentFacultyFinalizedPreferences(facId, finalized);
     setSaveSuccessMsg(`Teaching preferences for ${fac.name} approved and finalized!`);
+    setTimeout(() => setSaveSuccessMsg(null), 3500);
+  };
+
+  // Handle Modify & Approve submission
+  const handleSaveModifiedApproval = async () => {
+    if (!activePrefFaculty) return;
+    const cleaned = modifyRanks
+      .filter((id) => id && id.trim() !== '')
+      .filter((id, idx, arr) => arr.indexOf(id) === idx);
+    const modifiedPayload = cleaned.map((subId, idx) => ({
+      subject_id: subId,
+      preference_rank: idx + 1,
+    }));
+    const livePref = livePrefsByFaculty[activePrefFaculty.id];
+    setIsReviewSubmitting(true);
+    try {
+      if (livePref?.id) {
+        const updated = await aqsApi.reviewPreference(livePref.id, {
+          status: 'MODIFIED_AND_APPROVED',
+          hod_comments: modifyComments || 'Modified and approved by HOD.',
+          hod_modified_preferences: modifiedPayload,
+        });
+        setLivePrefsByFaculty((prev) => ({ ...prev, [activePrefFaculty.id]: updated }));
+      }
+    } catch {
+      /* Fallback to local state */
+    } finally {
+      setIsReviewSubmitting(false);
+    }
+    const finalized: FinalizedPreferenceItem[] = cleaned.map((subId, idx) => {
+      const sub = deptSubjects.find((s) => s.id === subId || s.courseCode === subId);
+      return {
+        priority: (idx + 1) as 1 | 2 | 3,
+        subjectCode: sub?.courseCode || subId,
+        subjectTitle: sub?.courseTitle || subId,
+        approvedBy: currentUser?.displayName || 'HOD',
+        approvedAt: new Date().toISOString().split('T')[0],
+        matchType: 'Administrative Allocation',
+      };
+    });
+    updateDepartmentFacultyFinalizedPreferences(activePrefFaculty.id, finalized);
+    setModifyModalOpen(false);
+    setSaveSuccessMsg(`Modified preferences approved for ${activePrefFaculty.name}.`);
     setTimeout(() => setSaveSuccessMsg(null), 3500);
   };
 
@@ -172,7 +287,7 @@ export const HODWorkloadPreferencesView: React.FC = () => {
 
           <div className="flex items-center gap-2 flex-wrap">
             <div className="px-2.5 py-1 bg-canvas-paper rounded border border-border-subtle text-[11px] font-mono text-ink-muted">
-              Prof: <strong className="text-primary font-bold">8–12h</strong> | Assoc Prof: <strong className="text-primary font-bold">10–14h</strong> | Asst Prof: <strong className="text-primary font-bold">14–18h</strong>
+              Prof / HOD: <strong className="text-primary font-bold">8–10h (Max 12h)</strong> | Assoc Prof: <strong className="text-primary font-bold">12–14h (Max 14h)</strong> | Asst Prof: <strong className="text-primary font-bold">16h (Max 16h)</strong>
             </div>
           </div>
         </div>
@@ -361,8 +476,25 @@ export const HODWorkloadPreferencesView: React.FC = () => {
               </div>
 
               {/* Action Buttons */}
-              <div className="flex items-center gap-2">
-                {(activePrefFaculty?.finalizedPreferences || []).length > 0 ? (
+              <div className="flex items-center gap-2 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setShowHistory((prev) => !prev)}
+                  className="px-2.5 py-1 bg-canvas-paper text-ink hover:bg-canvas-muted text-xs font-semibold rounded border border-border-beige shadow-crisp-sm transition-colors flex items-center gap-1"
+                >
+                  <History className="w-3.5 h-3.5 text-primary" />
+                  <span>{showHistory ? 'Hide History' : 'Approval History'}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={handleOpenModifyModal}
+                  disabled={isReviewSubmitting}
+                  className="px-2.5 py-1 bg-surface text-ink hover:bg-canvas-muted text-xs font-semibold rounded border border-border-beige shadow-crisp-sm transition-colors flex items-center gap-1"
+                >
+                  <Edit3 className="w-3.5 h-3.5 text-primary" />
+                  <span>{isActiveFacultyApproved ? 'Modify & Reapprove' : 'Modify & Approve'}</span>
+                </button>
+                {isActiveFacultyApproved ? (
                   <button
                     type="button"
                     onClick={() => handleReopenPreferences(activePrefFaculty.id)}
@@ -374,8 +506,9 @@ export const HODWorkloadPreferencesView: React.FC = () => {
                 ) : (
                   <button
                     type="button"
+                    disabled={isReviewSubmitting}
                     onClick={() => handleFinalizePreferences(activePrefFaculty.id)}
-                    className="px-3 py-1 bg-primary text-white hover:bg-primary-dark text-xs font-semibold rounded shadow-crisp-sm transition-colors flex items-center gap-1.5"
+                    className="px-3 py-1 bg-primary text-white hover:bg-primary-dark text-xs font-semibold rounded shadow-crisp-sm transition-colors flex items-center gap-1.5 disabled:opacity-50"
                   >
                     <Check className="w-3.5 h-3.5" />
                     <span>Approve &amp; Finalize Preferences</span>
@@ -452,6 +585,27 @@ export const HODWorkloadPreferencesView: React.FC = () => {
               <p className="text-[11px] text-ink-muted leading-relaxed">
                 When ratified, these preferences directly instruct the Automated Subject Allocation engine in the Department Coordinator module to map courses according to HOD-approved faculty priorities.
               </p>
+              {showHistory && (
+                <div className="mt-2 pt-2 border-t border-border-subtle space-y-1.5">
+                  <span className="text-[10px] font-mono uppercase font-semibold text-ink-light block">
+                    Audit &amp; Approval History
+                  </span>
+                  {(activeLivePref?.approval_history || []).length > 0 ? (
+                    <ul className="space-y-1 text-[11px] font-mono text-ink-muted">
+                      {(activeLivePref.approval_history as any[]).map((entry, idx) => (
+                        <li key={idx} className="p-1.5 bg-white rounded border border-border-subtle">
+                          <strong className="text-primary">{entry.action}</strong> (v{entry.version || 1}) by {entry.actor_uid || 'system'} at {entry.timestamp || '—'}
+                          {entry.comments ? ` — "${entry.comments}"` : ''}
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-[11px] text-ink-light italic">
+                      No backend approval history recorded yet for this submission.
+                    </p>
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -602,6 +756,93 @@ export const HODWorkloadPreferencesView: React.FC = () => {
               >
                 <Save className="w-3.5 h-3.5" />
                 <span>Save Workload Adjustment</span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================= */}
+      {/* MODIFY & APPROVE PREFERENCES MODAL                                        */}
+      {/* ========================================================================= */}
+      {modifyModalOpen && activePrefFaculty && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-ink/40 backdrop-blur-xs p-4 animate-fade-in">
+          <div className="bg-surface rounded-card border border-border-beige shadow-crisp max-w-lg w-full overflow-hidden text-xs text-ink space-y-4">
+            <div className="p-4 bg-canvas-paper border-b border-border-subtle flex items-center justify-between">
+              <div>
+                <span className="text-[10px] font-mono uppercase text-ink-light block">
+                  HOD Preference Override &amp; Approval
+                </span>
+                <h3 className="font-headline text-base font-bold text-primary">
+                  Modify &amp; Approve — {activePrefFaculty.name}
+                </h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setModifyModalOpen(false)}
+                className="p-1 text-ink-muted hover:text-ink rounded"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            </div>
+
+            <div className="px-4 space-y-3">
+              {[0, 1, 2].map((idx) => (
+                <div key={idx}>
+                  <label className="block text-[10px] font-mono uppercase text-ink-muted font-semibold mb-1">
+                    Preference Rank #{idx + 1} (Optional)
+                  </label>
+                  <select
+                    value={modifyRanks[idx]}
+                    onChange={(e) => {
+                      const next: [string, string, string] = [...modifyRanks] as [string, string, string];
+                      next[idx] = e.target.value;
+                      setModifyRanks(next);
+                    }}
+                    className="w-full px-2.5 py-1.5 bg-canvas rounded border border-border-beige text-xs font-semibold"
+                  >
+                    <option value="">-- None --</option>
+                    {deptSubjects.map((sub) => {
+                      const val = sub.id || sub.courseCode;
+                      return (
+                        <option key={val} value={val}>
+                          {sub.courseCode} — {sub.courseTitle}
+                        </option>
+                      );
+                    })}
+                  </select>
+                </div>
+              ))}
+              <div>
+                <label className="block text-[10px] font-mono uppercase text-ink-muted font-semibold mb-1">
+                  HOD Approval / Modification Comments
+                </label>
+                <input
+                  type="text"
+                  value={modifyComments}
+                  onChange={(e) => setModifyComments(e.target.value)}
+                  placeholder="Reason for modification or approval note..."
+                  className="w-full px-2.5 py-1.5 bg-canvas rounded border border-border-beige text-xs"
+                />
+              </div>
+            </div>
+
+            <div className="p-3 bg-canvas-paper border-t border-border-subtle flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setModifyModalOpen(false)}
+                className="px-3 py-1.5 text-xs font-medium text-ink-muted hover:text-ink rounded transition-colors"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={isReviewSubmitting}
+                onClick={handleSaveModifiedApproval}
+                className="px-4 py-1.5 bg-primary text-white text-xs font-semibold rounded shadow-crisp hover:bg-primary-dark transition-colors flex items-center gap-1.5 disabled:opacity-50"
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>Save &amp; Approve</span>
               </button>
             </div>
           </div>

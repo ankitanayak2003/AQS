@@ -67,8 +67,10 @@ export const DeptTimetableEditor: React.FC = () => {
   // Dynamic sections
   const [sections] = useState<string[]>(['Section A', 'Section B']);
 
-  // Composite key for department section
-  const deptCodeTag = activeDepartmentCode || 'UNRESOLVED';
+  // Composite key for department section (canonical normalized department tag)
+  const deptCodeTag = activeDepartmentCode
+    ? activeDepartmentCode.replace(/^dept_/i, '').replace(/[^a-z0-9]/gi, '').toUpperCase()
+    : 'UNRESOLVED';
   const timetableKey = `${selectedAcademicYear}_${selectedStudentYear}_${selectedSemester}_${deptCodeTag}_${selectedSection}`;
 
   // Local Placements and Status
@@ -83,6 +85,7 @@ export const DeptTimetableEditor: React.FC = () => {
   // Clash Detection State
   const [clashes, setClashes] = useState<ClashRecord[]>([]);
   const [hasRunClashCheck, setHasRunClashCheck] = useState(false);
+  const [isGenerating, setIsGenerating] = useState(false);
 
   // Soft Constraints Modal State
   const [isConstraintManagerOpen, setIsConstraintManagerOpen] = useState(false);
@@ -509,6 +512,7 @@ export const DeptTimetableEditor: React.FC = () => {
 
   // Generate Timetable Action with Real Backend OR-Tools CP-SAT Solver
   const handleGenerateTimetable = async () => {
+    if (isGenerating) return;
     if (!activeDepartmentId) {
       setToastMsg({
         type: 'error',
@@ -516,6 +520,7 @@ export const DeptTimetableEditor: React.FC = () => {
       });
       return;
     }
+    setIsGenerating(true);
     const initiatedKey = timetableKey;
     try {
       const isEven = selectedSemester.toLowerCase().includes('even');
@@ -529,11 +534,12 @@ export const DeptTimetableEditor: React.FC = () => {
       }
 
       const cleanAy = selectedAcademicYear.replace('–', '-').trim();
+      const cleanSection = selectedSection.replace(/Section\s*/i, '').trim().toUpperCase();
       const res = await aqsApi.generateTimetable({
         academic_year: cleanAy,
         semester: semNum,
         department_id: activeDepartmentId,
-        section: selectedSection,
+        section: cleanSection,
       });
 
       if (!isMountedRef.current || activeScopeRef.current !== initiatedKey) {
@@ -550,11 +556,19 @@ export const DeptTimetableEditor: React.FC = () => {
             day: dayName,
             startPeriod: s.slot_number,
             duration: s.duration_slots || 1,
+            subjectId: s.subject_id ?? undefined,
             subjectCode: s.subject_id,
             subjectTitle: s.allocation_notes || s.subject_id,
+            facultyId: s.faculty_id && s.faculty_id !== 'fac_unassigned' ? s.faculty_id : undefined,
+            coFacultyIds: Array.isArray(s.co_faculty_ids) ? s.co_faculty_ids : undefined,
             facultyName: s.faculty_id,
             room: s.lab_id ? `Lab: ${s.lab_id}` : (s.room_id && s.room_id !== 'LH-201' && s.room_id !== 'room_default' && !s.room_id.toLowerCase().includes('provisional') ? s.room_id : undefined),
-          };
+            roomId: s.room_id && s.room_id !== 'room_default' ? s.room_id : undefined,
+            labId: s.lab_id || undefined,
+            is_practical: Boolean(s.is_practical ?? s.is_lab ?? false),
+            is_lab: Boolean(s.is_lab ?? false),
+            batch: s.batch ?? null,
+          } as DeptPlacement & { batch?: string | null };
         });
 
         isDirtyRef.current = true;
@@ -563,16 +577,26 @@ export const DeptTimetableEditor: React.FC = () => {
         setIsDraft(true);
         setClashes([]);
         setHasRunClashCheck(false);
-        setToastMsg({
-          type: 'success',
-          text: `Timetable automatically generated via Google OR-Tools CP-SAT! (${res.slots_generated} slots scheduled with lab batch optimization).`,
-        });
+        const firstUnscheduledReason = res.unscheduled_sessions?.find((session) => session.reason)?.reason;
+        setToastMsg(
+          res.is_complete
+            ? {
+                type: 'success',
+                text: `Complete timetable generated via CP-SAT (${res.slots_generated} slots).`,
+              }
+            : {
+                type: 'info',
+                text: `Partial DRAFT: ${res.scheduled_session_count} of ${res.required_session_count} required sessions scheduled (${res.scheduled_hours}/${res.required_hours} hours); ${res.unscheduled_session_count} remain unscheduled.${firstUnscheduledReason ? ` ${firstUnscheduledReason}` : ''}`,
+              },
+        );
         setTimeout(() => setToastMsg(null), 5000);
         return;
       }
       setToastMsg({
-        type: 'error',
-        text: 'Automatic timetable generation did not return any slots. Please ensure subject allotments and classrooms are configured.',
+        type: res?.is_complete === false ? 'info' : 'error',
+        text: res?.is_complete === false
+          ? `No sessions were scheduled. ${res.unscheduled_session_count} of ${res.required_session_count} required sessions remain unscheduled.${res.unscheduled_sessions?.[0]?.reason ? ` ${res.unscheduled_sessions[0].reason}` : ''}`
+          : 'Automatic timetable generation did not return any slots. Please ensure subject allotments and classrooms are configured.',
       });
       setTimeout(() => setToastMsg(null), 5000);
     } catch (err: any) {
@@ -582,6 +606,10 @@ export const DeptTimetableEditor: React.FC = () => {
         text: `Timetable generation failed: ${err?.message || 'Server solver offline'}. Please verify backend connection.`,
       });
       setTimeout(() => setToastMsg(null), 6000);
+    } finally {
+      if (isMountedRef.current) {
+        setIsGenerating(false);
+      }
     }
   };
 
@@ -722,10 +750,14 @@ export const DeptTimetableEditor: React.FC = () => {
     setTimeout(() => setToastMsg(null), 3000);
   };
 
-  // Table grid lookup helper
-  const getPlacementAt = (day: (typeof DAYS)[number], period: number) => {
-    return placements.find(
-      (p) => p.day === day && period >= p.startPeriod && period < p.startPeriod + p.duration
+  // Table grid lookup helpers (never hide overlapping slots)
+  const getPlacementsStartingAt = (day: (typeof DAYS)[number], period: number) => {
+    return placements.filter((p) => p.day === day && p.startPeriod === period);
+  };
+
+  const isCoveredByEarlierPlacement = (day: (typeof DAYS)[number], period: number) => {
+    return placements.some(
+      (p) => p.day === day && p.startPeriod < period && period < p.startPeriod + p.duration
     );
   };
 
@@ -790,10 +822,11 @@ export const DeptTimetableEditor: React.FC = () => {
             <button
               type="button"
               onClick={handleGenerateTimetable}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors shadow-crisp-sm bg-primary hover:bg-primary-hover text-white shadow-crisp"
+              disabled={isGenerating}
+              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors shadow-crisp-sm bg-primary hover:bg-primary-hover text-white shadow-crisp disabled:opacity-60 disabled:cursor-not-allowed"
             >
-              <Wand2 className="w-3.5 h-3.5" />
-              <span>Generate Timetable</span>
+              <Wand2 className={`w-3.5 h-3.5 ${isGenerating ? 'animate-spin' : ''}`} />
+              <span>{isGenerating ? 'Generating timetable...' : 'Generate Timetable'}</span>
             </button>
 
             <button
@@ -1308,46 +1341,71 @@ export const DeptTimetableEditor: React.FC = () => {
 
   // Helper function to render each period cell
   function renderCell(day: (typeof DAYS)[number], period: number) {
-    const placement = getPlacementAt(day, period);
+    const cellPlacements = getPlacementsStartingAt(day, period);
     const cellId = `${day}-${period}`;
 
-    // If this period is covered by a placement starting at an earlier period, don't re-render
-    if (placement && placement.startPeriod !== period) {
+    // If this period is covered by a placement starting at an earlier period (and nothing starts here), skip cell
+    if (cellPlacements.length === 0 && isCoveredByEarlierPlacement(day, period)) {
       return null;
     }
 
-    const colSpan = placement ? placement.duration : 1;
     const isDragTarget = dragOverCell === cellId;
 
-    if (placement) {
+    if (cellPlacements.length > 0) {
+      const batches = cellPlacements.map((p) => String((p as any).batch || 'WHOLE_SECTION').toUpperCase());
+      const hasDuplicateConflict =
+        cellPlacements.length > 1 &&
+        (batches.includes('WHOLE_SECTION') || new Set(batches).size !== batches.length);
+      const colSpan = Math.max(...cellPlacements.map((p) => p.duration || 1));
+
       return (
         <td
           key={cellId}
           colSpan={colSpan}
-          className="p-1 border border-black text-center align-middle relative transition-colors bg-white hover:bg-canvas-muted/20"
+          className={`p-1 border border-black text-center align-middle relative transition-colors ${
+            hasDuplicateConflict ? 'bg-rose-50' : 'bg-white hover:bg-canvas-muted/20'
+          }`}
         >
-          <div className="flex flex-col items-center justify-center p-0.5 min-h-[46px] relative group">
-            {!isPublished && (
-              <button
-                type="button"
-                onClick={() => handleDeletePlacement(placement.id)}
-                className="absolute right-0.5 top-0.5 p-0.5 text-ink-light hover:text-crimson opacity-0 group-hover:opacity-100 transition-opacity"
-                title="Remove from timetable"
-              >
-                <X className="w-3 h-3" />
-              </button>
-            )}
-            {placement.subjectCode && placement.subjectCode.trim() !== '' && (
-              <span className="font-mono font-bold text-primary text-[10px] leading-tight block">
-                {placement.subjectCode}
-              </span>
-            )}
-            <span className="text-[9px] text-ink font-semibold truncate max-w-[120px] block leading-tight">
-              {placement.subjectTitle}
-            </span>
-            <span className="text-[8px] text-ink-muted font-mono truncate max-w-[120px] block leading-tight">
-              {placement.facultyName}{placement.room && placement.room.trim() && placement.room !== 'LH-201' && !placement.room.toLowerCase().includes('provisional') ? ` • ${placement.room}` : ''}
-            </span>
+          {hasDuplicateConflict && (
+            <div className="mb-1 px-1 py-0.5 rounded bg-rose-600 text-white text-[9px] font-bold">
+              Slot Conflict: {cellPlacements.length} overlapping entries
+            </div>
+          )}
+          <div className="space-y-1">
+            {cellPlacements.map((placement) => {
+              const batchTag = (placement as any).batch;
+              return (
+                <div
+                  key={placement.id}
+                  className={`flex flex-col items-center justify-center p-0.5 min-h-[46px] relative group rounded ${
+                    hasDuplicateConflict ? 'border border-rose-400 bg-rose-50/70' : ''
+                  }`}
+                >
+                  {!isPublished && (
+                    <button
+                      type="button"
+                      onClick={() => handleDeletePlacement(placement.id)}
+                      className="absolute right-0.5 top-0.5 p-0.5 text-ink-light hover:text-crimson opacity-0 group-hover:opacity-100 transition-opacity"
+                      title="Remove from timetable"
+                    >
+                      <X className="w-3 h-3" />
+                    </button>
+                  )}
+                  {placement.subjectCode && placement.subjectCode.trim() !== '' && (
+                    <span className="font-mono font-bold text-primary text-[10px] leading-tight block">
+                      {placement.subjectCode}
+                      {batchTag ? ` (${batchTag})` : ''}
+                    </span>
+                  )}
+                  <span className="text-[9px] text-ink font-semibold truncate max-w-[120px] block leading-tight">
+                    {placement.subjectTitle}
+                  </span>
+                  <span className="text-[8px] text-ink-muted font-mono truncate max-w-[120px] block leading-tight">
+                    {placement.facultyName}{placement.room && placement.room.trim() && placement.room !== 'LH-201' && !placement.room.toLowerCase().includes('provisional') ? ` • ${placement.room}` : ''}
+                  </span>
+                </div>
+              );
+            })}
           </div>
         </td>
       );

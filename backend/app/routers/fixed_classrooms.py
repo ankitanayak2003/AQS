@@ -12,8 +12,9 @@ from app.repositories import fixed_classroom_repository
 from app.core.config import settings
 from app.core.cache import cache_manager
 from app.core.dependencies import (
+    BASIC_SCIENCE_DEPARTMENTS,
     require_coordinator_or_admin,
-    get_optional_user_context,
+    get_current_user_context,
     check_department_access,
     AuthContext,
 )
@@ -77,23 +78,37 @@ async def list_fixed_classrooms(
     academic_year: Optional[str] = None,
     semester: Optional[int] = Query(default=None, ge=1, le=8),
     section: Optional[str] = None,
-    auth_ctx: AuthContext = Depends(get_optional_user_context),
+    auth_ctx: AuthContext = Depends(get_current_user_context),
 ):
-    """Lists fixed classroom assignments with department isolation and Cache-Aside optimization."""
+    """Lists fixed classroom assignments with strict department isolation and Dean/Admin global access."""
     cache_key = None
-    if not department_id and not academic_year and not semester and not section and not auth_ctx.is_coordinator:
+    if (
+        (auth_ctx.is_admin or auth_ctx.is_dean)
+        and not department_id
+        and not academic_year
+        and not semester
+        and not section
+    ):
         cache_key = cache_manager.key_fixed_classrooms()
         cached = await cache_manager.get(cache_key)
         if cached is not None:
             return cached
 
     filters = {}
-    if auth_ctx.is_coordinator and not auth_ctx.is_admin and not auth_ctx.is_basic_science_coordinator:
-        target_dept = department_id or auth_ctx.department_id
+    bs_unscoped = False
+    if auth_ctx.is_admin or auth_ctx.is_dean:
+        if department_id:
+            filters["department_id"] = department_id
+    elif auth_ctx.is_basic_science_coordinator:
+        if department_id is not None:
+            check_department_access(auth_ctx, department_id, allow_basic_science_first_year=True)
+            filters["department_id"] = department_id
+        else:
+            bs_unscoped = True
+    else:
+        target_dept = department_id if department_id is not None else auth_ctx.department_id
         check_department_access(auth_ctx, target_dept)
         filters["department_id"] = auth_ctx.department_id
-    elif department_id:
-        filters["department_id"] = department_id
 
     if academic_year:
         filters["academic_year"] = academic_year
@@ -103,6 +118,12 @@ async def list_fixed_classrooms(
         filters["section"] = section.upper()
 
     results = await fixed_classroom_repository.list_all(filters=filters)
+    if bs_unscoped:
+        results = [
+            item for item in results
+            if item.get("department_id") is None
+            or str(item.get("department_id")).strip().lower() in BASIC_SCIENCE_DEPARTMENTS
+        ]
     if cache_key and results:
         await cache_manager.set(cache_key, results, ttl_seconds=settings.CACHE_TTL_ROOMS)
     return results
@@ -111,12 +132,21 @@ async def list_fixed_classrooms(
 @router.get("/{assignment_id}", response_model=FixedClassroomAssignment)
 async def get_fixed_classroom_by_id(
     assignment_id: str,
-    auth_ctx: AuthContext = Depends(get_optional_user_context),
+    auth_ctx: AuthContext = Depends(get_current_user_context),
 ):
-    """Retrieves a single fixed classroom assignment."""
+    """Retrieves a single fixed classroom assignment with strict department isolation."""
     item = await fixed_classroom_repository.get_or_raise(assignment_id)
-    if auth_ctx.is_coordinator and not auth_ctx.is_admin and not auth_ctx.is_basic_science_coordinator:
-        check_department_access(auth_ctx, item.get("department_id"))
+    if not (auth_ctx.is_admin or auth_ctx.is_dean):
+        is_first_year = bool(
+            item.get("semester") in (1, 2)
+            or item.get("cycle")
+            or item.get("department_id") is None
+        )
+        check_department_access(
+            auth_ctx,
+            item.get("department_id"),
+            allow_basic_science_first_year=is_first_year,
+        )
     return item
 
 

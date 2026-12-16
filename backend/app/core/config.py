@@ -42,8 +42,10 @@ class Settings(BaseSettings):
         description="Firebase project ID from Firebase Console",
     )
 
-    # Optional Gemini AI API key
+    # Optional Gemini AI API key & model configuration
     GEMINI_API_KEY: Optional[str] = None
+    GEMINI_MODEL: str = "gemini-2.5-flash"
+    GEMINI_TIMEOUT_SECONDS: float = 8.0
 
     # Security: Dev auth bypass is strictly disabled by default and only functional in development
     ENABLE_DEV_AUTH_BYPASS: bool = False

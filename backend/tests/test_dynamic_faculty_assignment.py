@@ -603,8 +603,8 @@ def test_generation_without_preferences_assigns_allotted_or_fallback():
 # =====================================================================
 # Test J: Meaningful Diagnostic When No Candidate Pool Exists
 # =====================================================================
-def test_no_candidate_faculty_pool_returns_clear_diagnostic():
-    """Confirms solver returns INFEASIBLE with specific diagnostic when a subject has no candidate faculty."""
+def test_no_candidate_faculty_pool_is_reported_as_unscheduled():
+    """A missing candidate is retained as an explicit incomplete scheduling unit."""
     req = TimetableGenerationRequest(
         academic_year="2026-2027",
         semester=3,
@@ -626,6 +626,12 @@ def test_no_candidate_faculty_pool_returns_clear_diagnostic():
         labs=[],
     )
 
-    assert res.status == "INFEASIBLE"
-    assert "No eligible faculty candidate pool found" in res.diagnostics.get("reason", "")
-    assert res.diagnostics.get("subject_id") == "sub_orphan"
+    assert res.status in ("OPTIMAL", "FEASIBLE")
+    assert res.is_complete is False
+    assert res.slots == []
+    assert res.unscheduled_session_count > 0
+    assert all(
+        "No eligible faculty candidate" in session["reason"]
+        for session in res.unscheduled_sessions
+    )
+    assert all(session["subject_id"] == "sub_orphan" for session in res.unscheduled_sessions)

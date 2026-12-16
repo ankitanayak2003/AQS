@@ -502,10 +502,10 @@ def test_dean_verification_routes_are_strictly_get_and_dean_cannot_mutate(mock_d
     assert exc2.value.status_code == 403
 
 
-def test_coordinator_draft_finalized_published_lifecycle_without_locking(mock_db_isolation):
+def test_incomplete_legacy_draft_cannot_be_finalized_or_published(mock_db_isolation):
     """
-    Verifies revised lifecycle (DRAFT -> FINALIZED -> PUBLISHED) works for coordinators
-    with zero LOCKED state, and finalized/published timetables surface on Dean Verification.
+    Legacy drafts without completeness evidence stay out of Dean Verification and
+    cannot be promoted through the lifecycle endpoint.
     """
     _seed_institutional_fixture(mock_db_isolation)
     dean = _dean_ctx()
@@ -523,26 +523,18 @@ def test_coordinator_draft_finalized_published_lifecycle_without_locking(mock_db
     pre = sync_runner(list_finalized_timetables_for_dean(department_id="dept_cse", auth_ctx=dean))
     assert pre == []
 
-    # 2. Coordinator edits DRAFT and transitions directly to FINALIZED without LOCKED
-    sync_runner(
-        update_timetable(
-            "tt_cse_draft",
-            TimetableUpdate(status=TimetableStatus.FINALIZED),
-            auth_ctx=dept_coord,
-        )
-    )
-    mid = sync_runner(list_finalized_timetables_for_dean(department_id="dept_cse", auth_ctx=dean))
-    assert len(mid) == 1
-    assert mid[0]["status"] == "FINALIZED"
+    for requested_status in (TimetableStatus.FINALIZED, TimetableStatus.PUBLISHED):
+        with pytest.raises(HTTPException) as exc:
+            sync_runner(
+                update_timetable(
+                    "tt_cse_draft",
+                    TimetableUpdate(status=requested_status),
+                    auth_ctx=dept_coord,
+                )
+            )
+        assert exc.value.status_code == 422
 
-    # 3. Coordinator publishes finalized timetable directly (DRAFT -> FINALIZED -> PUBLISHED)
-    sync_runner(
-        update_timetable(
-            "tt_cse_draft",
-            TimetableUpdate(status=TimetableStatus.PUBLISHED),
-            auth_ctx=dept_coord,
-        )
-    )
     post = sync_runner(list_finalized_timetables_for_dean(department_id="dept_cse", auth_ctx=dean))
-    assert len(post) == 1
-    assert post[0]["status"] == "PUBLISHED"
+    assert post == []
+    saved = sync_runner(timetable_repository.get_or_raise("tt_cse_draft"))
+    assert saved["status"] == TimetableStatus.DRAFT.value

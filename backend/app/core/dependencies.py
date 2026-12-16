@@ -21,6 +21,7 @@ logger = logging.getLogger("faculty_timetable.auth")
 BASIC_SCIENCE_DEPARTMENTS = {
     "basic_science",
     "dept_basic_science",
+    "dept_basic_sci",
     "mathematics",
     "math",
     "dept_math",
@@ -495,12 +496,18 @@ def require_admin_only(
     return context
 
 
-def check_department_access(context: AuthContext, target_department_id: Optional[str]):
+def check_department_access(
+    context: AuthContext,
+    target_department_id: Optional[str],
+    allow_basic_science_first_year: bool = False,
+):
     """
     Enforces multi-tenancy department isolation:
     - Admin, Chief Coordinator, and Principal have global institution-wide access.
-    - Basic Science Coordinator covers Mathematics, Physics, and Chemistry.
-    - Department Coordinators and HODs are strictly restricted to their assigned department.
+    - Basic Science Coordinator covers Mathematics, Physics, Chemistry, and
+      explicitly permitted First-Year shared resources (department_id=None).
+    - Department Coordinators, HODs, and Faculty are strictly restricted to their assigned department.
+    - Empty-string department identifiers are always rejected for non-admins.
     """
     if context.is_admin:
         return  # Global access for Admin, Chief Coordinator, Principal
@@ -513,8 +520,19 @@ def check_department_access(context: AuthContext, target_department_id: Optional
                 detail="Department access violation: Your account has no assigned department.",
             )
 
-    if not target_department_id:
-        return  # Shared/general resource
+    if target_department_id is not None and not str(target_department_id).strip():
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Department access violation: A valid target department identifier is required.",
+        )
+
+    if target_department_id is None:
+        if allow_basic_science_first_year and context.is_basic_science_coordinator:
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Department access violation: You are not authorized to access unassigned or First-Year shared resources.",
+        )
 
     # Basic Science Coordinator scoped access to Math, Physics, Chemistry
     if context.is_basic_science_coordinator:

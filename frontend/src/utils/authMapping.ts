@@ -192,3 +192,119 @@ export function sanitizeFirebaseAuthError(error: unknown): string {
 
   return message || 'Authentication failed. Please try again.';
 }
+
+export const HISTORICAL_NON_SELECTABLE_BACKEND_ROLES = new Set<string>([
+  'PRINCIPAL',
+  'STUDENT_VIEWER',
+  'STUDENT',
+]);
+
+/**
+ * Returns true when an authenticated account holds only legacy non-selectable
+ * institutional roles (Principal or Student) that are excluded from active
+ * login role selection.
+ */
+export function isHistoricalOnlyAccount(
+  assignedRoles?: string[] | null,
+  primaryRole?: string | null
+): boolean {
+  const roles =
+    assignedRoles && assignedRoles.length > 0
+      ? assignedRoles
+      : primaryRole
+      ? [primaryRole]
+      : [];
+  const normalized = roles
+    .map((r) => (r || '').trim().toUpperCase())
+    .filter(Boolean);
+  if (normalized.length === 0) return false;
+  return normalized.every((r) => HISTORICAL_NON_SELECTABLE_BACKEND_ROLES.has(r));
+}
+
+export interface BackendMePayload {
+  uid: string;
+  email: string;
+  display_name: string;
+  role: string;
+  department_id: string | null;
+  department_code: string | null;
+  department_name: string | null;
+  is_active: boolean;
+  assigned_roles: string[];
+  portal_view?: string;
+}
+
+export interface BackendRoleValidationPayload {
+  active_role: string;
+}
+
+export interface ResolveIdentityParams {
+  idToken: string;
+  fallbackDisplayName?: string | null;
+  selectedUiRole?: UserRole;
+  storedUiRole?: UserRole | null;
+  getAuthenticatedMe: (bearerToken?: string, activeRole?: string) => Promise<BackendMePayload>;
+  validateSelectedRole: (
+    selectedRole: string,
+    bearerToken?: string
+  ) => Promise<BackendRoleValidationPayload>;
+  setActiveRole: (role: string | null) => void;
+}
+
+/**
+ * Resolves authoritative user identity via /auth/me first, preserving strict
+ * selected-role validation for operational roles while allowing historical
+ * Principal and Student accounts to authenticate without appearing in the
+ * active role selector.
+ */
+export async function resolveAuthenticatedIdentity(
+  params: ResolveIdentityParams
+): Promise<AuthenticatedUser> {
+  const {
+    idToken,
+    fallbackDisplayName,
+    selectedUiRole,
+    storedUiRole,
+    getAuthenticatedMe,
+    validateSelectedRole,
+    setActiveRole,
+  } = params;
+
+  // Clear any prior active role before /auth/me so rawFetch does not inject a
+  // stale or default X-AQS-Active-Role header during identity resolution.
+  setActiveRole(null);
+
+  const me = await getAuthenticatedMe(idToken);
+  if (!me.is_active) {
+    throw new Error('Your account is inactive. Please contact the administrator.');
+  }
+
+  let resolvedBackendRole = me.role;
+  const candidateUiRole = selectedUiRole || storedUiRole || null;
+  const candidateBackendRole = candidateUiRole ? mapUiRoleToBackendRole(candidateUiRole) : null;
+
+  if (!isHistoricalOnlyAccount(me.assigned_roles, me.role) && candidateBackendRole) {
+    const validated = await validateSelectedRole(candidateBackendRole, idToken);
+    resolvedBackendRole = validated.active_role || candidateBackendRole;
+  }
+
+  const uiRole = mapBackendRoleToUiRole(resolvedBackendRole);
+  if (!uiRole) {
+    throw new Error('Your account is inactive. Please contact the administrator.');
+  }
+
+  setActiveRole(resolvedBackendRole);
+
+  return {
+    uid: me.uid,
+    email: me.email,
+    displayName: me.display_name || fallbackDisplayName || me.email,
+    backendRole: resolvedBackendRole,
+    role: uiRole,
+    departmentId: me.department_id ?? null,
+    departmentCode: me.department_code ?? null,
+    departmentName: me.department_name ?? null,
+    isActive: me.is_active,
+    assignedRoles: me.assigned_roles,
+  };
+}

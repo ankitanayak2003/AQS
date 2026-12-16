@@ -48,6 +48,7 @@ class FacultyDesignation(str, Enum):
     ASSISTANT_PROFESSOR = "Assistant Professor"
     HOD = "HOD"
     HEAD_OF_DEPARTMENT = "Head of Department"
+    DEAN = "Dean"
     ADJUNCT_FACULTY = "Adjunct Faculty"
     VISITING_FACULTY = "Visiting Faculty"
 
@@ -164,7 +165,7 @@ class FacultyProfile(BaseModel):
     email: str = Field(pattern=EMAIL_REGEX, description="Valid email address or placeholder")
     department_id: str = Field(min_length=2, max_length=50)
     designation: FacultyDesignation = FacultyDesignation.ASSISTANT_PROFESSOR
-    max_weekly_hours: int = Field(default=16, ge=4, le=40)
+    max_weekly_hours: int = Field(default=18, ge=4, le=40)
     min_weekly_hours: int = Field(default=12, ge=0, le=24)
     specializations: List[str] = Field(default_factory=list)
     is_placeholder: bool = False
@@ -178,7 +179,7 @@ class FacultyProfile(BaseModel):
     @field_validator("min_weekly_hours")
     @classmethod
     def validate_min_hours(cls, v: int, info) -> int:
-        max_h = info.data.get("max_weekly_hours", 16)
+        max_h = info.data.get("max_weekly_hours", 18)
         if v > max_h:
             raise ValueError(f"min_weekly_hours ({v}) cannot exceed max_weekly_hours ({max_h})")
         return v
@@ -206,6 +207,8 @@ class Subject(BaseModel):
     practical_hours: Optional[int] = Field(default=None, ge=0)
     is_lab: bool = False
     lab_batch_count: int = Field(default=1, ge=1, le=4)
+    required_faculty_count: Optional[int] = Field(default=None, ge=1, le=5, description="Required instructors per session (e.g. 2 per batch or 3 for full-class lab)")
+    event_category: Optional[str] = Field(default=None, description="REGULAR, NSS, PLACEMENT, OPEN_ELECTIVE, COMMON_ACTIVITY")
     academic_scheme: Optional[str] = "VTU Autonomous 2022/2025 Scheme"
     is_ipcc: bool = False
     requires_lab: bool = False
@@ -385,6 +388,8 @@ class Allotment(BaseModel):
     department_id: Optional[str] = None
     subject_id: str = Field(description="References subjects.id")
     faculty_id: str = Field(description="References faculty.id")
+    co_faculty_ids: List[str] = Field(default_factory=list, description="Co-faculty team members for practical sessions")
+    required_faculty_count: Optional[int] = Field(default=None, ge=1, le=5, description="Required faculty team size for this allotment")
     subject_code: Optional[str] = None
     subject_name: Optional[str] = None
     faculty_name: Optional[str] = None
@@ -425,9 +430,21 @@ class Timetable(BaseModel):
     semester: int = Field(ge=1, le=8)
     section: str = Field(min_length=1, max_length=5)
     status: TimetableStatus = TimetableStatus.DRAFT
-    generation_status: str = "PENDING"  # PENDING, GENERATED, VALIDATED, INFEASIBLE
+    generation_status: str = "PENDING"  # PENDING, GENERATED, PARTIAL, VALIDATED, INFEASIBLE
     validation_errors: List[str] = Field(default_factory=list)
     solver_diagnostics: Optional[Dict[str, Any]] = None
+    is_complete: Optional[bool] = None
+    required_session_count: Optional[int] = None
+    scheduled_session_count: Optional[int] = None
+    unscheduled_session_count: Optional[int] = None
+    required_hours: Optional[int] = None
+    scheduled_hours: Optional[int] = None
+    unscheduled_sessions: List[Dict[str, Any]] = Field(default_factory=list)
+    unscheduled_reasons: List[str] = Field(default_factory=list)
+    solver_status: Optional[str] = None
+    generation_diagnostics: Optional[Dict[str, Any]] = None
+    preference_snapshot: Optional[Dict[str, Any]] = None
+    schedule_state_fingerprint: Optional[str] = None
     is_active: bool = True
     version: int = 1
     created_at: str = Field(default_factory=utc_now_iso)
@@ -448,6 +465,7 @@ class TimetableSlot(BaseModel):
     end_time: str = Field(pattern=r"^\d{2}:\d{2}$", description="HH:MM format, e.g. 10:00")
     subject_id: str = Field(description="References subjects.id")
     faculty_id: Optional[str] = Field(default=None, description="References faculty.id")
+    co_faculty_ids: List[str] = Field(default_factory=list, description="Co-teaching faculty IDs for multi-faculty practicals")
     room_id: Optional[str] = Field(default=None, description="References rooms.id")
     lab_id: Optional[str] = Field(default=None, description="References labs.id")
     subject_code: Optional[str] = None
@@ -469,6 +487,8 @@ class TimetableSlot(BaseModel):
     session_duration_slots: Optional[int] = None
     is_tutorial: bool = False
     session_type: Optional[str] = None
+    is_common_event: bool = False
+    common_event_id: Optional[str] = None
     practical_session_id: Optional[str] = None
     allocation_status: str = "SCHEDULED"  # SCHEDULED, PENDING_LAB_ALLOCATION, UNAVAILABLE
     allocation_notes: Optional[str] = None
@@ -522,11 +542,15 @@ class WorkloadRecord(BaseModel):
 # =====================================================================
 
 class PreferenceStatus(str, Enum):
+    NOT_SUBMITTED = "NOT_SUBMITTED"
     DRAFT = "DRAFT"
+    PENDING = "PENDING"
     SUBMITTED = "SUBMITTED"
     UNDER_REVIEW = "UNDER_REVIEW"
     HOD_MODIFIED = "HOD_MODIFIED"
     ACCEPTED = "ACCEPTED"
+    APPROVED = "APPROVED"
+    MODIFIED_AND_APPROVED = "MODIFIED_AND_APPROVED"
     REJECTED = "REJECTED"
     FINALIZED = "FINALIZED"
 
@@ -550,9 +574,16 @@ class FacultySubjectPreference(BaseModel):
         default_factory=list,
         description="Up to 3 ranked subject preferences",
     )
-    status: PreferenceStatus = PreferenceStatus.DRAFT
+    status: PreferenceStatus = PreferenceStatus.NOT_SUBMITTED
+    version: int = 1
+    submitted_at: Optional[str] = None
+    submitted_by: Optional[str] = None
     hod_comments: Optional[str] = None
     hod_modified_preferences: Optional[List[RankedSubjectPreference]] = None
+    approved_by: Optional[str] = None
+    approved_at: Optional[str] = None
+    modification_summary: Optional[str] = None
+    approval_history: List[Dict[str, Any]] = Field(default_factory=list)
     finalized_by: Optional[str] = None
     finalized_at: Optional[str] = None
     created_at: str = Field(default_factory=utc_now_iso)
@@ -566,6 +597,9 @@ class FacultySubjectPreference(BaseModel):
         ranks = [p.preference_rank for p in v]
         if len(ranks) != len(set(ranks)):
             raise ValueError("Preference ranks must be distinct (1, 2, 3).")
+        sub_ids = [p.subject_id for p in v]
+        if len(sub_ids) != len(set(sub_ids)):
+            raise ValueError("Duplicate subjects are not allowed in preferences.")
         return v
 
 
@@ -611,6 +645,8 @@ class Section(BaseModel):
     semester: int = Field(ge=1, le=8)
     section: str = Field(min_length=1, max_length=5)
     student_year: Optional[str] = None
+    cycle: Optional[str] = Field(default=None, description="First Year cycle e.g. Physics or Chemistry")
+    stream: Optional[str] = Field(default=None, description="Engineering stream e.g. CSE, EEE, ME")
     student_count: int = Field(default=60, ge=1)
     batch_count: int = Field(default=2, ge=1)
     fixed_classroom_id: Optional[str] = None
@@ -751,6 +787,36 @@ class InstitutionalDutyRecord(BaseModel):
     )
     is_active: bool = True
     notes: Optional[str] = None
+    created_at: str = Field(default_factory=utc_now_iso)
+    updated_at: str = Field(default_factory=utc_now_iso)
+
+
+# =====================================================================
+# 19. Common Institutional Events Collection Model (NSS / Placement)
+# =====================================================================
+
+class CommonInstitutionalEvent(BaseModel):
+    """Shared institution-wide event schedule (e.g. NSS, TPO Placement) across participating sections."""
+    id: str = Field(description="e.g. cev_2026_2027_odd_nss")
+    academic_year: str = Field(pattern=r"^\d{4}-\d{4}$")
+    semester_type: SemesterType = SemesterType.ODD
+    semesters: List[int] = Field(default_factory=list, description="Participating semesters (empty = infer from semester_type)")
+    department_ids: List[str] = Field(default_factory=list, description="Participating department IDs (empty = all departments)")
+    sections: List[str] = Field(default_factory=list, description="Participating sections (empty = all sections)")
+    event_type: str = Field(default="NSS", description="NSS, PLACEMENT, COMMON_ACTIVITY")
+    subject_id: Optional[str] = None
+    subject_code: Optional[str] = None
+    subject_name: str
+    day: DayOfWeek
+    start_period: int = Field(ge=1, le=7)
+    duration_periods: int = Field(default=2, ge=1, le=4)
+    faculty_id: Optional[str] = None
+    faculty_name: Optional[str] = None
+    co_faculty_ids: List[str] = Field(default_factory=list)
+    room_id: Optional[str] = None
+    room_name: Optional[str] = None
+    is_active: bool = True
+    created_by: Optional[str] = None
     created_at: str = Field(default_factory=utc_now_iso)
     updated_at: str = Field(default_factory=utc_now_iso)
 

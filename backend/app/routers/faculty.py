@@ -76,6 +76,7 @@ async def list_faculty(
     department_id: Optional[str] = None,
     designation: Optional[str] = None,
     is_active: Optional[bool] = None,
+    include_cross_department: bool = False,
     limit: int = Query(default=100, ge=1, le=500),
     offset: int = Query(default=0, ge=0),
     auth_ctx: AuthContext = Depends(require_faculty_or_above),
@@ -106,7 +107,8 @@ async def list_faculty(
                     f"and cannot access faculty belonging to department '{department_id}'."
                 ),
             )
-        filters["department_id"] = auth_ctx.department_id
+        if not (include_cross_department and auth_ctx.is_coordinator and not department_id):
+            filters["department_id"] = auth_ctx.department_id
 
     if designation:
         filters["designation"] = designation
@@ -116,7 +118,8 @@ async def list_faculty(
     cache_key = None
     if offset == 0 and not designation and is_active is None:
         effective_dept = filters.get("department_id")
-        cache_key = cache_manager.key_faculty_list(department_id=effective_dept, scope_role=auth_ctx.role.value)
+        scope_tag = f"{auth_ctx.role.value}:cross_dept" if (include_cross_department and effective_dept is None and auth_ctx.is_coordinator and not auth_ctx.is_admin and not auth_ctx.is_basic_science_coordinator) else auth_ctx.role.value
+        cache_key = cache_manager.key_faculty_list(department_id=effective_dept, scope_role=scope_tag)
         cached = await cache_manager.get(cache_key)
         if cached is not None:
             return cached
@@ -159,41 +162,109 @@ async def get_faculty(
     return fac
 
 
+def _normalize_email(email: Optional[str]) -> str:
+    return str(email or "").strip().lower()
+
+
+def _is_user_owned_by_faculty(user_doc: Optional[dict], fac_doc: dict) -> bool:
+    """
+    Verifies that a Firestore user record legitimately belongs to this faculty profile
+    rather than an unrelated Admin, Dean, HOD, or another department's user.
+    """
+    if not user_doc:
+        return False
+    linked_uid = fac_doc.get("user_id") or fac_doc.get("uid")
+    if linked_uid and user_doc.get("id") != linked_uid:
+        return False
+
+    user_role = str(user_doc.get("role") or "").strip().upper()
+    if user_role != UserRole.FACULTY.value:
+        return False
+
+    user_dept = user_doc.get("department_id")
+    fac_dept = fac_doc.get("department_id")
+    if user_dept and fac_dept and user_dept != fac_dept:
+        return False
+
+    return True
+
+
+async def _find_user_by_normalized_email(norm_email: str) -> Optional[dict]:
+    if not norm_email:
+        return None
+    all_users = await user_repository.list_all(limit=1000)
+    for u in all_users:
+        if _normalize_email(u.get("email")) == norm_email:
+            return u
+    return None
+
+
+async def _assert_no_faculty_email_collision(
+    norm_email: str,
+    exclude_faculty_id: Optional[str] = None,
+) -> None:
+    if not norm_email:
+        return
+    all_faculty = await faculty_repository.list_all(limit=1000)
+    for fac in all_faculty:
+        if exclude_faculty_id and fac.get("id") == exclude_faculty_id:
+            continue
+        if _normalize_email(fac.get("email")) == norm_email:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Email '{norm_email}' is already assigned to another faculty profile.",
+            )
+
+
 @router.put("/{faculty_id}", response_model=FacultyProfile)
 async def update_faculty(
     faculty_id: str,
     payload: FacultyUpdate,
     auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
 ):
-    """Updates faculty details. Verifies department ownership."""
+    """Updates faculty details. Verifies department ownership and email uniqueness."""
     existing = await faculty_repository.get_or_raise(faculty_id)
     check_department_access(auth_ctx, existing.get("department_id"))
     if payload.department_id:
         check_department_access(auth_ctx, payload.department_id)
 
-    updated = await faculty_repository.update(faculty_id, payload.model_dump(exclude_unset=True))
+    updates = payload.model_dump(exclude_unset=True)
+    if "email" in updates and updates["email"] is not None:
+        norm_new_email = _normalize_email(updates["email"])
+        norm_old_email = _normalize_email(existing.get("email"))
+        if norm_new_email != norm_old_email:
+            await _assert_no_faculty_email_collision(norm_new_email, exclude_faculty_id=faculty_id)
+            existing_user = await _find_user_by_normalized_email(norm_new_email)
+            if existing_user and not _is_user_owned_by_faculty(existing_user, existing):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Email '{norm_new_email}' belongs to an existing unrelated user account.",
+                )
+        updates["email"] = norm_new_email
+
+    updated = await faculty_repository.update(faculty_id, updates)
     target_dept = payload.department_id or existing.get("department_id")
     await cache_manager.invalidate_faculty(department_id=target_dept, faculty_id=faculty_id)
 
-    # Synchronize user active state if is_active changed
+    # Synchronize user active state only for the verified linked faculty user
     if payload.is_active is not None:
-        email = existing.get("email")
-        if email:
-            try:
-                users = await user_repository.list_all(filters={"email": email}, limit=1)
-                for u in users:
-                    await user_repository.update(u["id"], {"is_active": payload.is_active})
-                    await cache_manager.invalidate_user(u["id"])
-                    if firebase_manager.is_initialized:
-                        try:
-                            fb_auth.update_user(u["id"], disabled=not payload.is_active)
-                        except Exception:
-                            pass
-            except Exception as exc:
-                logger.warning("Could not synchronize user active state for %s: %s", email, exc)
+        linked_uid = existing.get("user_id") or existing.get("uid")
+        linked_user = await user_repository.get_by_id(linked_uid) if linked_uid else None
+        if linked_user is None:
+            norm_email = _normalize_email(updated.get("email") or existing.get("email"))
+            linked_user = await _find_user_by_normalized_email(norm_email)
 
-    realtime_broadcaster.broadcast("FACULTY_UPDATED", faculty_id, {"faculty_id": faculty_id})
-    return updated
+        if linked_user and _is_user_owned_by_faculty(linked_user, updated):
+            try:
+                await user_repository.update(linked_user["id"], {"is_active": payload.is_active})
+                await cache_manager.invalidate_user(linked_user["id"])
+                if firebase_manager.is_initialized:
+                    try:
+                        fb_auth.update_user(linked_user["id"], disabled=not payload.is_active)
+                    except Exception:
+                        pass
+            except Exception as exc:
+                logger.warning("Could not synchronize user active state for %s: %s", linked_user["id"], exc)
 
     realtime_broadcaster.broadcast("FACULTY_UPDATED", faculty_id, {"faculty_id": faculty_id})
     return updated
@@ -207,24 +278,29 @@ async def provision_faculty_login(
 ):
     """
     Provisions or toggles Firebase Authentication and Firestore user identity for a faculty member.
-    Enforces strict department scoping:
-    - Basic Science Coordinator can ONLY provision Basic Science faculty.
-    - Department Coordinator can ONLY provision their assigned department's faculty.
-    - Dean / Principal / Admin have institutional provisioning access.
+    Enforces strict department scoping and prevents email-collision account takeover.
     """
     fac = await faculty_repository.get_or_raise(faculty_id)
     target_dept = fac.get("department_id")
     check_department_access(auth_ctx, target_dept)
 
-    email = fac.get("email")
+    email = _normalize_email(fac.get("email"))
     if not email or "@" not in email:
         raise HTTPException(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=f"Faculty '{faculty_id}' has no valid institutional email configured for login provisioning.",
         )
 
+    await _assert_no_faculty_email_collision(email, exclude_faculty_id=faculty_id)
+    existing_email_user = await _find_user_by_normalized_email(email)
+    if existing_email_user and not _is_user_owned_by_faculty(existing_email_user, fac):
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Cannot provision login: email '{email}' already belongs to an unrelated user account.",
+        )
+
     name = fac.get("name", "Faculty Member")
-    uid = None
+    uid = fac.get("user_id") or fac.get("uid")
 
     if firebase_manager.is_initialized:
         try:
@@ -235,6 +311,19 @@ async def provision_faculty_login(
                 fb_user = None
             except Exception as exc:
                 logger.warning("Error looking up Firebase user for %s: %s", email, exc)
+
+            if fb_user is not None:
+                if uid and fb_user.uid != uid:
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Firebase Auth account for '{email}' does not match this faculty member's linked user_id.",
+                    )
+                fb_user_doc = await user_repository.get_by_id(fb_user.uid)
+                if fb_user_doc and not _is_user_owned_by_faculty(fb_user_doc, fac):
+                    raise HTTPException(
+                        status_code=status.HTTP_409_CONFLICT,
+                        detail=f"Cannot provision login: Firebase Auth UID '{fb_user.uid}' belongs to an unrelated account.",
+                    )
 
             if payload.enable_login:
                 if fb_user is None:
@@ -252,6 +341,8 @@ async def provision_faculty_login(
                 if fb_user is not None:
                     fb_auth.update_user(fb_user.uid, disabled=True)
                     uid = fb_user.uid
+        except HTTPException:
+            raise
         except Exception as exc:
             logger.error("Firebase Authentication provisioning failed for %s: %s", email, exc)
             raise HTTPException(
@@ -260,7 +351,8 @@ async def provision_faculty_login(
             )
     else:
         # Offline development or unit test mode
-        uid = f"user_{faculty_id.replace('fac_', '')}"
+        if not uid:
+            uid = existing_email_user["id"] if existing_email_user else f"user_{faculty_id.replace('fac_', '')}"
 
     # Sync Firestore users/{uid} document
     if uid:
@@ -277,6 +369,11 @@ async def provision_faculty_login(
                 )
                 await user_repository.create(uid, new_user.model_dump())
         else:
+            if not _is_user_owned_by_faculty(user_doc, fac):
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Cannot overwrite unrelated user record '{uid}'.",
+                )
             await user_repository.update(
                 uid,
                 {
@@ -286,14 +383,14 @@ async def provision_faculty_login(
                 },
             )
 
-    # Sync faculty record
-    updated_fac = await faculty_repository.update(
-        faculty_id,
-        {
-            "has_login_access": payload.enable_login,
-            "is_active": payload.enable_login if payload.enable_login else fac.get("is_active", True),
-        },
-    )
+    # Sync faculty record with authoritative user_id link
+    fac_updates: dict = {
+        "has_login_access": payload.enable_login,
+        "is_active": payload.enable_login if payload.enable_login else fac.get("is_active", True),
+    }
+    if uid:
+        fac_updates["user_id"] = uid
+    updated_fac = await faculty_repository.update(faculty_id, fac_updates)
 
     await cache_manager.invalidate_faculty(department_id=target_dept, faculty_id=faculty_id)
     if uid:
@@ -356,19 +453,23 @@ async def delete_faculty(
             ),
         )
 
-    email = existing.get("email")
-    if email:
+    linked_uid = existing.get("user_id") or existing.get("uid")
+    linked_user = await user_repository.get_by_id(linked_uid) if linked_uid else None
+    if linked_user is None:
+        norm_email = _normalize_email(existing.get("email"))
+        linked_user = await _find_user_by_normalized_email(norm_email)
+
+    if linked_user and _is_user_owned_by_faculty(linked_user, existing):
         try:
-            users = await user_repository.list_all(filters={"email": email}, limit=1)
-            for u in users:
-                await user_repository.update(u["id"], {"is_active": False})
-                if firebase_manager.is_initialized:
-                    try:
-                        fb_auth.update_user(u["id"], disabled=True)
-                    except Exception:
-                        pass
+            await user_repository.update(linked_user["id"], {"is_active": False})
+            await cache_manager.invalidate_user(linked_user["id"])
+            if firebase_manager.is_initialized:
+                try:
+                    fb_auth.update_user(linked_user["id"], disabled=True)
+                except Exception:
+                    pass
         except Exception as exc:
-            logger.warning("Could not revoke user access for deleted faculty %s: %s", email, exc)
+            logger.warning("Could not revoke user access for deleted faculty %s: %s", linked_user["id"], exc)
 
     await faculty_repository.delete(faculty_id)
     await cache_manager.invalidate_faculty(department_id=existing.get("department_id"), faculty_id=faculty_id)

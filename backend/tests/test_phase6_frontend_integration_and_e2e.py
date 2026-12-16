@@ -16,8 +16,8 @@ Verifies:
 4. Department Coordinator & HOD Workflow:
    - Faculty preference submission, HOD review & finalization, Coordinator query.
    - Department isolation on HOD reviews.
-5. End-to-End Institutional Workflow (16-step sequence):
-   - Dean -> Faculty -> HOD -> Department Coordinator -> Generation -> Edit -> Validate -> Publish -> Faculty View -> Workload.
+5. End-to-End Institutional Workflow:
+   - Dean -> Faculty -> HOD -> Department Coordinator -> Generation -> Edit -> Validate -> guarded publication -> Workload.
 6. Real-Time SSE Integration:
    - Event broadcast and subscription lifecycle.
 7. Firestore Zero-Mutation Safety:
@@ -518,6 +518,12 @@ class TestEndToEndInstitutionalWorkflow:
         gen_res = sync_runner(generate_timetable(gen_req, auth_ctx=coord_ctx))
         assert gen_res.status in ("OPTIMAL", "FEASIBLE")
         assert len(gen_res.slots) >= 8  # 4 CS + 4 Math periods
+        generated_header = sync_runner(timetable_repository.get_or_raise(gen_res.timetable_id))
+        assert generated_header["is_complete"] is gen_res.is_complete
+        assert generated_header["required_session_count"] == gen_res.required_session_count
+        assert generated_header["scheduled_session_count"] == gen_res.scheduled_session_count
+        assert generated_header["unscheduled_sessions"] == gen_res.unscheduled_sessions
+        assert generated_header["schedule_state_fingerprint"]
 
         # -------------------------------------------------------------
         # STEP 10: Coordinator reviews generated timetable
@@ -571,17 +577,23 @@ class TestEndToEndInstitutionalWorkflow:
         assert val_errors == 0
 
         # -------------------------------------------------------------
-        # STEP 13: Coordinator finalizes and publishes the timetable
+        # STEP 13: Manual draft replacement clears generation completeness evidence
         # -------------------------------------------------------------
-        pub_res = sync_runner(update_timetable("tt_2026_odd_cse_3a", TimetableUpdate(status=TimetableStatus.PUBLISHED), auth_ctx=coord_ctx))
-        pub_status = pub_res.get("status") if isinstance(pub_res, dict) else getattr(pub_res, "status", None)
-        assert pub_status == TimetableStatus.PUBLISHED
+        with pytest.raises(HTTPException) as incomplete_publish:
+            sync_runner(
+                update_timetable(
+                    "tt_2026_odd_cse_3a",
+                    TimetableUpdate(status=TimetableStatus.PUBLISHED),
+                    auth_ctx=coord_ctx,
+                )
+            )
+        assert incomplete_publish.value.status_code == 422
 
         # -------------------------------------------------------------
-        # STEP 14 & 15: Faculty authenticates and views published schedule
+        # STEP 14 & 15: Faculty cannot view an incomplete timetable
         # -------------------------------------------------------------
         fac_slots = sync_runner(get_faculty_master_timetable("fac_cs_01", auth_ctx=fac_ctx))
-        assert len(fac_slots) >= 4
+        assert fac_slots == []
         assert all(s.get("faculty_id") == "fac_cs_01" for s in fac_slots)
 
         # -------------------------------------------------------------

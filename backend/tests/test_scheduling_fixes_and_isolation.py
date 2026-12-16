@@ -253,6 +253,83 @@ def test_workload_record_persistence_and_semester_isolation():
         )
 
 
+def test_batch_workload_persistence_and_commit_failure_fallback(monkeypatch, setup_mock_firestore):
+    profiles = {
+        "fac_batch_1": {
+            "designation": "Assistant Professor",
+            "department_id": "dept_cse",
+        },
+        "fac_batch_2": {
+            "designation": "Associate Professor",
+            "department_id": "dept_cse",
+        },
+    }
+    for faculty_id, profile in profiles.items():
+        sync_runner(faculty_repository.create(faculty_id, {
+            "id": faculty_id,
+            "name": faculty_id,
+            "email": f"{faculty_id}@sode-edu.in",
+            **profile,
+        }))
+    slots = [
+        {
+            "id": "slot_batch_1",
+            "faculty_id": "fac_batch_1",
+            "day": "MONDAY",
+            "period": 1,
+            "duration": 2,
+        },
+        {
+            "id": "slot_batch_2",
+            "faculty_id": "fac_batch_2",
+            "day": "TUESDAY",
+            "period": 2,
+            "duration": 1,
+            "is_lab": True,
+        },
+    ]
+
+    persisted = sync_runner(workload_service.recalculate_and_persist_batch_from_context(
+        faculty_ids=list(profiles),
+        academic_year="2026-2027",
+        semester=3,
+        faculty_profiles=profiles,
+        semester_slots=slots,
+        semester_allotments=[],
+        active_duties=[],
+    ))
+    assert len(persisted) == 2
+    assert persisted[0]["teaching_workload"] == 2.0
+    assert persisted[1]["teaching_workload"] == 1.0
+    assert all(
+        sync_runner(workload_record_repository.get_by_id(record["id"])) is not None
+        for record in persisted
+    )
+
+    class FailingBatch:
+        def set(self, *_args, **_kwargs):
+            pass
+
+        def commit(self):
+            raise RuntimeError("injected batch commit failure")
+
+    monkeypatch.setattr(setup_mock_firestore, "batch", lambda: FailingBatch())
+    retried = sync_runner(workload_service.recalculate_and_persist_batch_from_context(
+        faculty_ids=list(profiles),
+        academic_year="2027-2028",
+        semester=3,
+        faculty_profiles=profiles,
+        semester_slots=slots,
+        semester_allotments=[],
+        active_duties=[],
+    ))
+    assert len(retried) == 2
+    assert all(
+        sync_runner(workload_record_repository.get_by_id(record["id"])) is not None
+        for record in retried
+    )
+
+
 # ==============================================================================
 # 2. Institution-wide Busy Masks & Cross-Department Clash Prevention Tests
 # ==============================================================================

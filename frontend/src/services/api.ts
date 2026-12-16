@@ -23,6 +23,34 @@ export interface ApiFetchOptions extends RequestInit {
   role?: string;
   bypassCache?: boolean;
   _isRetry?: boolean;
+  timeoutMs?: number;
+}
+
+export interface TimetableGenerationResponse {
+  status: string;
+  timetable_id: string;
+  slots_generated: number;
+  slots: Array<Record<string, unknown>>;
+  is_complete: boolean;
+  required_session_count: number;
+  scheduled_session_count: number;
+  unscheduled_session_count: number;
+  required_hours: number;
+  scheduled_hours: number;
+  unscheduled_sessions: Array<{
+    subject_id?: string;
+    subject_name?: string;
+    section?: string;
+    required_duration?: number;
+    batch?: string | null;
+    event_id?: string | null;
+    reason: string;
+  }>;
+  unscheduled_reasons: string[];
+  solver_status?: string | null;
+  generation_diagnostics: Record<string, unknown>;
+  diagnostics?: { reason?: string; [key: string]: unknown } | null;
+  validation_messages: string[];
 }
 
 // ---------------------------------------------------------------------
@@ -194,10 +222,45 @@ async function rawFetch<T>(endpoint: string, options: ApiFetchOptions = {}): Pro
     }
   }
 
-  const response = await fetch(url, {
-    ...options,
-    headers,
-  });
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  let controller: AbortController | undefined;
+  let timedOut = false;
+
+  if (options.timeoutMs && options.timeoutMs > 0) {
+    controller = new AbortController();
+    if (options.signal) {
+      if (options.signal.aborted) {
+        controller.abort();
+      } else {
+        options.signal.addEventListener('abort', () => controller?.abort(), { once: true });
+      }
+    }
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller?.abort();
+    }, options.timeoutMs);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...options,
+      headers,
+      signal: controller ? controller.signal : options.signal,
+    });
+  } catch (err: any) {
+    if (timedOut || (err?.name === 'AbortError' && options.timeoutMs)) {
+      const secs = Math.round((options.timeoutMs || 90000) / 1000);
+      throw new Error(
+        `Timetable generation timed out after ${secs} seconds. The server may still be finishing; please check before retrying.`
+      );
+    }
+    throw err;
+  } finally {
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
+    }
+  }
 
   if (!response.ok) {
     if (response.status === 401) {
@@ -309,15 +372,23 @@ export async function apiRequest<T>(endpoint: string, options: ApiFetchOptions =
 // =====================================================================
 
 export interface TimetableDraftPlacement {
+  id?: string;
   day: string;
   start_period: number;
   duration?: number;
+  subject_id?: string;
   subject_code?: string;
   subject_name?: string;
+  subject_title?: string;
+  faculty_id?: string;
+  co_faculty_ids?: string[];
   faculty_name?: string;
   room?: string;
+  room_id?: string;
+  lab_id?: string;
   is_locked?: boolean;
   is_practical?: boolean;
+  is_lab?: boolean;
   batch?: string;
   lock_reason?: string;
 }
@@ -352,10 +423,11 @@ export const aqsApi = {
   },
 
   // Faculty
-  getFaculty: (departmentId?: string, limit: number = 500) => {
+  getFaculty: (departmentId?: string, limit: number = 500, includeCrossDepartment: boolean = false) => {
     const params = new URLSearchParams();
     if (departmentId) params.append('department_id', departmentId);
     if (limit) params.append('limit', limit.toString());
+    if (includeCrossDepartment) params.append('include_cross_department', 'true');
     const q = params.toString() ? `?${params.toString()}` : '';
     return apiRequest<any[]>(`/faculty${q}`, { role: 'admin' });
   },
@@ -520,22 +592,47 @@ export const aqsApi = {
   },
 
   // Preferences
-  getPreferences: (departmentId?: string) => {
-    const q = departmentId ? `?department_id=${encodeURIComponent(departmentId)}` : '';
-    return apiRequest<any[]>(`/preferences${q}`, { role: 'admin' });
+  getPreferences: (departmentId?: string, academicYear?: string, semester?: number) => {
+    const params = new URLSearchParams();
+    if (departmentId) params.append('department_id', departmentId);
+    if (academicYear) params.append('academic_year', academicYear);
+    if (semester !== undefined) params.append('semester', String(semester));
+    const q = params.toString() ? `?${params.toString()}` : '';
+    return apiRequest<any[]>(`/preferences${q}`, { role: 'hod' });
   },
-  submitPreferences: (payload: any) =>
+  getMyPreferences: (academicYear?: string, semester?: number) => {
+    const params = new URLSearchParams();
+    if (academicYear) params.append('academic_year', academicYear);
+    if (semester !== undefined) params.append('semester', String(semester));
+    const q = params.toString() ? `?${params.toString()}` : '';
+    return apiRequest<any | null>(`/preferences/my${q}`, { role: 'faculty' });
+  },
+  submitPreferences: (payload: {
+    department_id: string;
+    academic_year: string;
+    semester: number;
+    preferences: Array<{ subject_id: string; preference_rank: number }>;
+  }) =>
     apiRequest<any>('/preferences/submit', {
       method: 'POST',
       body: JSON.stringify(payload),
       role: 'faculty',
     }),
-  reviewPreference: (id: string, payload: { status: string; hod_comments?: string }) =>
+  reviewPreference: (
+    id: string,
+    payload: {
+      status: string;
+      hod_comments?: string;
+      hod_modified_preferences?: Array<{ subject_id: string; preference_rank: number }>;
+    }
+  ) =>
     apiRequest<any>(`/preferences/${id}/hod-review`, {
       method: 'PUT',
       body: JSON.stringify(payload),
       role: 'hod',
     }),
+  getPreferenceHistory: (id: string) =>
+    apiRequest<any>(`/preferences/${id}/history`, { role: 'faculty' }),
   finalizePreference: (id: string, finalizedBy?: string) =>
     apiRequest<any>(`/preferences/${id}/finalize`, {
       method: 'POST',
@@ -554,6 +651,19 @@ export const aqsApi = {
     if (studentYear) params.append('student_year', studentYear);
     const q = params.toString() ? `?${params.toString()}` : '';
     return apiRequest<any[]>(`/sections${q}`, { role: 'admin' });
+  },
+  updateSection: (id: string, payload: { cycle?: string | null; stream?: string | null; student_count?: number }) =>
+    apiRequest<any>(`/sections/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+      role: 'coordinator',
+    }),
+  getUnmappedSections: (departmentId?: string, academicYear?: string) => {
+    const params = new URLSearchParams();
+    if (departmentId) params.append('department_id', departmentId);
+    if (academicYear) params.append('academic_year', academicYear);
+    const q = params.toString() ? `?${params.toString()}` : '';
+    return apiRequest<any>(`/sections/audit/unmapped${q}`, { role: 'coordinator' });
   },
 
   // Timetables & CP-SAT Generator
@@ -588,7 +698,7 @@ export const aqsApi = {
     lunch_period?: number;
     subject_ids?: string[];
   }) =>
-    apiRequest<any>('/timetables/generate', {
+    apiRequest<TimetableGenerationResponse>('/timetables/generate', {
       method: 'POST',
       body: JSON.stringify({
         academic_year: payload.academic_year || '2026-2027',
@@ -602,6 +712,7 @@ export const aqsApi = {
         ...(payload.subject_ids ? { subject_ids: payload.subject_ids } : {}),
       }),
       role: 'coordinator',
+      timeoutMs: 90_000,
     }),
 
   validateTimetable: (timetableId: string) =>
@@ -1016,4 +1127,6 @@ export interface ConstraintPreviewResponse {
   requires_clarification?: boolean;
   is_supported?: boolean;
   intent?: string;
+  additional_constraints?: ConstraintPreviewResponse[];
+  rejected_constraints?: Array<Record<string, any>>;
 }

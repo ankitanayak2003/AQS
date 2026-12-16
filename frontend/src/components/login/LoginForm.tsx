@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Mail, LogIn, Loader2, CheckCircle2, UserPlus, AlertCircle } from 'lucide-react';
+import { Mail, LogIn, Loader2, CheckCircle2, AlertCircle } from 'lucide-react';
 import { RoleSelector } from './RoleSelector';
 import { PasswordInput } from './PasswordInput';
 import { ForgotPasswordModal } from './ForgotPasswordModal';
@@ -7,14 +7,12 @@ import { UserRole, LoginFormData, FormErrors } from '../../types/auth';
 import { useAuth } from '../../context/AuthContext';
 
 interface LoginFormProps {
-  onNavigateToStudentRegistration: () => void;
   initialEmail?: string;
   onLoginSuccess?: (role: UserRole) => void;
   onNavigateToClassSchedule?: () => void;
 }
 
 export const LoginForm: React.FC<LoginFormProps> = ({
-  onNavigateToStudentRegistration,
   initialEmail = '',
   onLoginSuccess,
   onNavigateToClassSchedule,
@@ -358,45 +356,19 @@ export const LoginForm: React.FC<LoginFormProps> = ({
         </div>
       </form>
 
-      {/* Student Registration Link / CTA */}
-      <div className="mt-6 pt-5 border-t border-border-subtle">
-        <div className="p-3 bg-canvas-muted rounded-card border border-border-subtle flex flex-col sm:flex-row items-center justify-between gap-2.5 text-left">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <div className="p-1.5 rounded bg-surface border border-border-subtle text-primary flex-shrink-0">
-              <UserPlus className="w-4 h-4" />
-            </div>
-            <div className="min-w-0">
-              <span className="text-xs font-semibold text-ink block truncate">
-                Enrolled Student?
-              </span>
-              <span className="text-[11px] text-ink-muted">
-                <button
-                  type="button"
-                  onClick={onNavigateToStudentRegistration}
-                  className="hover:underline hover:text-primary transition-colors text-left font-medium"
-                >
-                  Create an account
-                </button>{' '}
-                or{' '}
-                <button
-                  type="button"
-                  onClick={onNavigateToClassSchedule}
-                  className="hover:underline hover:text-primary font-medium text-primary transition-colors text-left"
-                >
-                  view your class schedule
-                </button>
-              </span>
-            </div>
-          </div>
+      {/* Public Class Schedule Viewer Link */}
+      {onNavigateToClassSchedule && (
+        <div className="mt-6 pt-5 border-t border-border-subtle flex items-center justify-between gap-2.5 text-xs">
+          <span className="text-ink-muted">Looking for published class schedules?</span>
           <button
             type="button"
-            onClick={onNavigateToStudentRegistration}
-            className="w-full sm:w-auto px-3.5 py-1.5 bg-surface text-primary hover:bg-primary hover:text-white border border-border-beige text-xs font-semibold rounded transition-colors shadow-crisp-sm flex-shrink-0"
+            onClick={onNavigateToClassSchedule}
+            className="px-3.5 py-1.5 bg-surface text-primary hover:bg-primary hover:text-white border border-border-beige text-xs font-semibold rounded transition-colors shadow-crisp-sm flex-shrink-0"
           >
-            Register as Student
+            View Class Schedule
           </button>
         </div>
-      </div>
+      )}
 
       {/* Forgot Password Modal */}
       <ForgotPasswordModal

@@ -241,6 +241,7 @@ export interface DepartmentFaculty {
   theoryHours: number;
   labHours: number;
   basicScienceHours: number;
+  hasWorkloadRecord?: boolean;
   additionalDuties: FacultyAdditionalDuty[];
   preferences: FacultyPreferenceItem[];
   finalizedPreferences: FinalizedPreferenceItem[];
@@ -262,6 +263,9 @@ export interface DeptSubjectItem {
   hoursPerWeek: number;
   venue: string;
   assignedFaculty: string;
+  eventCategory?: string;
+  isOpenElective?: boolean;
+  isPlacement?: boolean;
   preferenceMatch?: 'Priority 1' | 'Priority 2' | 'Priority 3' | 'Administrative Allocation';
 }
 

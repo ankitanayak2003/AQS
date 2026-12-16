@@ -200,6 +200,7 @@ class CacheManager:
         self._memory_cache = InMemoryFallbackCache()
         self._metrics = CacheMetrics()
         self._singleflight_locks: Dict[str, asyncio.Lock] = {}
+        self._sched_epochs: Dict[str, int] = {}
 
     @property
     def is_redis_active(self) -> bool:
@@ -312,6 +313,135 @@ class CacheManager:
         self._pool = None
         self._is_redis_ready = False
 
+    async def ensure_initialized(self, skip_redis: bool = False):
+        """Lazily initializes Redis connection outside FastAPI lifespan when needed."""
+        if skip_redis or self.is_redis_active or not settings.REDIS_ENABLED:
+            return
+        if (time.time() - self._last_reconnect_attempt) < self._reconnect_cooldown_sec:
+            return
+        await self.initialize()
+
+    async def get_many(self, keys: List[str], use_redis: bool = True) -> Dict[str, Any]:
+        """Batch-retrieves multiple keys in a single Redis MGET round-trip."""
+        if not keys:
+            return {}
+        results: Dict[str, Any] = {}
+        if use_redis and self.is_redis_active:
+            t0 = time.perf_counter()
+            try:
+                raw_vals = await self._redis_client.mget(keys)
+                self._metrics.record_redis_latency((time.perf_counter() - t0) * 1000)
+                for k, raw in zip(keys, raw_vals):
+                    if raw is not None:
+                        try:
+                            results[k] = json.loads(raw)
+                            self._metrics.record_hit()
+                        except Exception:
+                            self._metrics.record_error()
+                            self._metrics.record_miss()
+                    else:
+                        self._metrics.record_miss()
+                return results
+            except Exception as exc:
+                self._metrics.record_error()
+                self._metrics.record_fallback()
+                self._is_redis_ready = False
+                logger.warning("Redis MGET error: %s. Falling back to memory cache.", str(exc))
+
+        for k in keys:
+            val = await self._memory_cache.get(k)
+            if val is not None:
+                results[k] = val
+                self._metrics.record_hit()
+            else:
+                self._metrics.record_miss()
+        return results
+
+    async def set_many(self, items: Dict[str, tuple[Any, int]], use_redis: bool = True) -> bool:
+        """Batch-writes multiple (value, ttl_seconds) pairs in one Redis pipeline."""
+        if not items:
+            return True
+        if use_redis and self.is_redis_active:
+            t0 = time.perf_counter()
+            try:
+                pipe = self._redis_client.pipeline(transaction=False)
+                for k, (val, ttl) in items.items():
+                    eff_ttl = ttl if (ttl and ttl > 0) else settings.REDIS_DEFAULT_TTL
+                    serialized = json.dumps(val, default=json_serializer)
+                    pipe.set(k, serialized, ex=eff_ttl)
+                    self._metrics.record_set()
+                await pipe.execute()
+                self._metrics.record_redis_latency((time.perf_counter() - t0) * 1000)
+                return True
+            except Exception as exc:
+                self._metrics.record_error()
+                self._metrics.record_fallback()
+                self._is_redis_ready = False
+                logger.warning("Redis pipeline MSET error: %s. Falling back to memory cache.", str(exc))
+
+        for k, (val, ttl) in items.items():
+            eff_ttl = ttl if (ttl and ttl > 0) else settings.REDIS_DEFAULT_TTL
+            self._metrics.record_set()
+            await self._memory_cache.set(k, val, eff_ttl)
+        return True
+
+    async def get_scheduling_epochs(
+        self, domains: List[str], db_scope: str = "prod", use_redis: bool = True
+    ) -> Dict[str, int]:
+        """Fetches monotonic cache epoch versions per scheduling domain in 1 round-trip."""
+        if not domains:
+            return {}
+        keys = [f"aqs:{self.version}:sched:epoch:{db_scope}:{d}" for d in domains]
+        epochs: Dict[str, int] = {}
+        if use_redis and self.is_redis_active:
+            try:
+                raw_vals = await self._redis_client.mget(keys)
+                for dom, raw in zip(domains, raw_vals):
+                    if raw is not None:
+                        epochs[dom] = int(raw)
+                    else:
+                        epochs[dom] = self._sched_epochs.get(f"{db_scope}:{dom}", 1)
+                return epochs
+            except Exception as exc:
+                self._metrics.record_error()
+                logger.debug("Redis epoch MGET error: %s", str(exc))
+
+        for dom in domains:
+            epochs[dom] = self._sched_epochs.get(f"{db_scope}:{dom}", 1)
+        return epochs
+
+    async def bump_scheduling_epoch(self, domain: str, db_scope: Optional[str] = None):
+        """Atomically advances scheduling domain epoch so stale entries are never read."""
+        scopes = [db_scope] if db_scope else ["prod"]
+        for sc in scopes:
+            k_mem = f"{sc}:{domain}"
+            current_epoch = self._sched_epochs.get(k_mem, 1)
+            self._sched_epochs[k_mem] = current_epoch + 1
+            if sc == "prod" and self.is_redis_active:
+                try:
+                    redis_key = f"aqs:{self.version}:sched:epoch:{sc}:{domain}"
+                    await self._redis_client.set(redis_key, current_epoch, nx=True)
+                    await self._redis_client.incr(redis_key)
+                except Exception as exc:
+                    self._metrics.record_error()
+                    self._is_redis_ready = False
+                    logger.warning(
+                        "Redis epoch update failed for scheduling domain %s; "
+                        "only the process-local fallback epoch advanced: %s",
+                        domain,
+                        str(exc),
+                    )
+            elif sc == "prod" and settings.REDIS_ENABLED:
+                logger.warning(
+                    "Redis is unavailable while invalidating scheduling domain %s; "
+                    "only the process-local fallback epoch advanced.",
+                    domain,
+                )
+
+    def key_sched(self, db_scope: str, domain: str, epoch: int, suffix: str) -> str:
+        """Builds a versioned scheduling-input cache key isolated by DB scope and domain epoch."""
+        return f"aqs:{self.version}:sched:{db_scope}:{domain}:e{epoch}:{suffix}"
+
     # -----------------------------------------------------------------
     # Core Cache Operations (Redis + Memory Fallback)
     # -----------------------------------------------------------------
@@ -388,7 +518,14 @@ class CacheManager:
                 success = bool(res > 0)
             except Exception as exc:
                 self._metrics.record_error()
-                logger.debug("Redis DELETE error (%s): %s", key, str(exc))
+                self._is_redis_ready = False
+                self._metrics.record_fallback()
+                logger.warning(
+                    "Redis DELETE failed for cache key %s; only process-local invalidation "
+                    "can be guaranteed: %s",
+                    key,
+                    str(exc),
+                )
 
         mem_res = await self._memory_cache.delete(key)
         return success or mem_res
@@ -411,7 +548,14 @@ class CacheManager:
                 except Exception as exc:
                     self._metrics.record_error()
                     if attempt == retries - 1:
-                        logger.warning("Redis delete_pattern failed (%s): %s", pattern, str(exc))
+                        self._is_redis_ready = False
+                        self._metrics.record_fallback()
+                        logger.warning(
+                            "Redis delete_pattern failed for %s; only process-local invalidation "
+                            "can be guaranteed: %s",
+                            pattern,
+                            str(exc),
+                        )
 
         mem_count = await self._memory_cache.delete_pattern(pattern)
         return max(count, mem_count)
@@ -561,10 +705,17 @@ class CacheManager:
         return "aqs:facilities:fixed_classrooms:all"
 
     @staticmethod
-    def key_workload_list(department_id: Optional[str] = None, academic_year: Optional[str] = None) -> str:
+    def key_workload_list(
+        department_id: Optional[str] = None,
+        academic_year: Optional[str] = None,
+        semester: Optional[int] = None,
+        semester_type: Optional[str] = None,
+    ) -> str:
         dept_tag = department_id.strip().lower() if department_id else "global"
         ay_tag = (academic_year or "all").replace("–", "-").strip()
-        return f"aqs:workload:list:{dept_tag}:{ay_tag}"
+        sem_tag = f"sem{semester}" if semester is not None else "sem_all"
+        type_tag = str(semester_type).strip().lower() if semester_type else "type_all"
+        return f"aqs:workload:list:{dept_tag}:{ay_tag}:{sem_tag}:{type_tag}"
 
     @staticmethod
     def key_preferences_list(
@@ -668,14 +819,16 @@ class CacheManager:
     ):
         """Invalidates faculty, workload, allocations, and dependent timetable/verification caches."""
         self._metrics.record_invalidation()
+        await self.bump_scheduling_epoch("faculty")
+        await self.bump_scheduling_epoch("allotments")
         if department_id:
             dept_l = department_id.strip().lower()
             await self.delete_pattern(f"aqs:faculty:list:{dept_l}:*")
-            await self.delete_pattern(f"aqs:workload:list:{dept_l}:*")
+            await self._delete_workload_cache(department_id)
             await self.delete_pattern(f"aqs:allotments:list:*:{dept_l}:*")
         else:
             await self.delete_pattern("aqs:faculty:*")
-            await self.delete_pattern("aqs:workload:*")
+            await self._delete_workload_cache()
             await self.delete_pattern("aqs:allotments:*")
 
         await self.delete_pattern("aqs:faculty:list:global:*")
@@ -696,6 +849,8 @@ class CacheManager:
     ):
         """Invalidates subject catalog, allocations, and affected timetable caches."""
         self._metrics.record_invalidation()
+        await self.bump_scheduling_epoch("subjects")
+        await self.bump_scheduling_epoch("allotments")
         if department_id:
             dept_l = department_id.strip().lower()
             await self.delete_pattern(f"aqs:subjects:list:{dept_l}:*")
@@ -716,6 +871,7 @@ class CacheManager:
     async def invalidate_facilities(self):
         """Invalidates rooms, labs, fixed classrooms, and utilization/verification caches."""
         self._metrics.record_invalidation()
+        await self.bump_scheduling_epoch("facilities")
         await self.delete(self.key_rooms())
         await self.delete(self.key_labs())
         await self.delete(self.key_fixed_classrooms())
@@ -725,14 +881,15 @@ class CacheManager:
     async def invalidate_allotments(self, department_id: Optional[str] = None):
         """Invalidates allotments, workloads, and affected timetable caches."""
         self._metrics.record_invalidation()
+        await self.bump_scheduling_epoch("allotments")
         if department_id:
             dept_l = department_id.strip().lower()
             await self.delete_pattern(f"aqs:allotments:list:*:{dept_l}:*")
-            await self.delete_pattern(f"aqs:workload:list:{dept_l}:*")
+            await self._delete_workload_cache(department_id)
             await self.delete_pattern(f"aqs:timetables:dept:{dept_l}:*")
         else:
             await self.delete_pattern("aqs:allotments:*")
-            await self.delete_pattern("aqs:workload:*")
+            await self._delete_workload_cache()
             await self.delete_pattern("aqs:timetables:*")
 
         await self.delete_pattern("aqs:allotments:list:*:global:*")
@@ -743,6 +900,7 @@ class CacheManager:
     async def invalidate_preferences(self, department_id: Optional[str] = None):
         """Invalidates preference caches and coordinator scheduling preference lookups."""
         self._metrics.record_invalidation()
+        await self.bump_scheduling_epoch("preferences")
         if department_id:
             dept_l = department_id.strip().lower()
             await self.delete_pattern(f"aqs:preferences:*:{dept_l}:*")
@@ -754,6 +912,7 @@ class CacheManager:
     async def invalidate_timetable(self, timetable_id: Optional[str] = None, department_id: Optional[str] = None):
         """Invalidates timetable, slot, faculty-schedule, workload, and Dean verification caches."""
         self._metrics.record_invalidation()
+        await self.bump_scheduling_epoch("timetables")
         if timetable_id:
             await self.delete_pattern(f"aqs:timetables:item:{timetable_id.strip()}:*")
             await self.delete_pattern(f"aqs:timetables:slots:{timetable_id.strip()}:*")
@@ -765,16 +924,35 @@ class CacheManager:
             dept_l = department_id.strip().lower()
             await self.delete_pattern(f"aqs:timetables:dept:{dept_l}:*")
             await self.delete_pattern(f"aqs:timetables:list:*:{dept_l}:*")
-            await self.delete_pattern(f"aqs:workload:list:{dept_l}:*")
+            await self._delete_workload_cache(department_id)
         else:
             await self.delete_pattern("aqs:timetables:*")
-            await self.delete_pattern("aqs:workload:*")
+            await self._delete_workload_cache()
 
         await self.delete_pattern("aqs:timetables:list:*:global:*")
         await self.delete_pattern("aqs:timetables:slots:all:*")
         await self.delete_pattern("aqs:timetables:faculty:*")
         await self.invalidate_dean_verification()
         logger.info("Invalidated timetable, slots, faculty schedules & verification caches for tt=%s dept=%s", timetable_id, department_id)
+
+    async def invalidate_scheduling_config(self):
+        """Invalidates academic-year, soft-constraint, and institutional-duty caches."""
+        self._metrics.record_invalidation()
+        await self.bump_scheduling_epoch("config")
+        await self.delete_pattern(f"aqs:{self.version}:sched:*:config:*")
+
+    async def _delete_workload_cache(self, department_id: Optional[str] = None):
+        if department_id:
+            dept_l = department_id.strip().lower()
+            await self.delete_pattern(f"aqs:workload:list:{dept_l}:*")
+            await self.delete_pattern("aqs:workload:list:global:*")
+        else:
+            await self.delete_pattern("aqs:workload:list:*")
+
+    async def invalidate_workload_records(self):
+        """Invalidates department and global workload-list cache entries."""
+        self._metrics.record_invalidation()
+        await self._delete_workload_cache()
 
     async def invalidate_dean_verification(self):
         """Invalidates Dean final timetable verification & utilization caches."""

@@ -462,7 +462,10 @@ class TestTutorialHourScheduling:
             labs=[],
         )
 
-        assert res.status == "INFEASIBLE"
+        assert res.status in ("OPTIMAL", "FEASIBLE")
+        assert res.is_complete is False
+        assert res.scheduled_hours <= 4
+        assert res.unscheduled_session_count >= 1
 
     def test_unallotted_tutorial_reports_missing_allotment_diagnostic(
         self,
@@ -500,9 +503,14 @@ class TestTutorialHourScheduling:
             labs=[],
         )
 
-        assert res.status == "INFEASIBLE"
-        assert res.diagnostics.get("missing_field") == "faculty_allotment"
-        assert "No candidate faculty available" in res.validation_messages[0]
+        assert res.status in ("OPTIMAL", "FEASIBLE")
+        assert res.is_complete is False
+        assert res.slots == []
+        assert res.unscheduled_session_count == res.required_session_count
+        assert all(
+            "No eligible faculty candidate" in session["reason"]
+            for session in res.unscheduled_sessions
+        )
 
 
 # =====================================================================

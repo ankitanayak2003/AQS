@@ -19,6 +19,7 @@ from app.routers import (
     departments,
     sections,
     dean_verification,
+    common_events,
 )
 
 __all__ = [
@@ -40,4 +41,5 @@ __all__ = [
     "fixed_classrooms",
     "realtime",
     "dean_verification",
+    "common_events",
 ]

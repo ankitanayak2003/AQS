@@ -7,17 +7,18 @@ Supports the multi-stage department workflow:
 4. Finalized preferences are retrieved by Department Coordinator for timetable generation.
 """
 
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Query, status, HTTPException
-from app.models.entities import FacultySubjectPreference, PreferenceStatus
+from app.models.entities import FacultySubjectPreference, PreferenceStatus, UserRole
 from app.schemas.entities import (
     FacultyPreferenceSubmit,
     HODPreferenceReview,
     PreferenceFinalizeRequest,
 )
-from app.repositories import subject_preference_repository
+from app.repositories import subject_preference_repository, faculty_repository
 from app.core.config import settings
 from app.core.cache import cache_manager
+from app.core.exceptions import AuthorizationError, RelationshipValidationError
 from app.core.dependencies import (
     get_current_user_context,
     require_faculty_or_above,
@@ -42,7 +43,7 @@ async def list_all_preferences(
     """Lists preferences with optional filters, enforcing department isolation and scoped caching."""
     filters = {}
     if not auth_ctx.is_admin:
-        target_dept = department_id or auth_ctx.department_id
+        target_dept = department_id if department_id is not None else auth_ctx.department_id
         check_department_access(auth_ctx, target_dept)
         if target_dept:
             filters["department_id"] = target_dept
@@ -75,18 +76,23 @@ async def submit_faculty_preferences(
     auth_ctx: AuthContext = Depends(require_faculty_or_above),
 ):
     """
-    Faculty submits up to 3 ranked subject preferences.
+    Faculty submits up to 3 ranked subject preferences (0, 1, 2, or 3).
     """
     check_department_access(auth_ctx, payload.department_id)
 
     pref_dicts = [p.model_dump() for p in payload.preferences]
-    result = await subject_preference_repository.submit_preferences(
-        faculty_id=auth_ctx.uid,
-        department_id=payload.department_id,
-        academic_year=payload.academic_year,
-        semester=payload.semester,
-        preferences_data=pref_dicts,
-    )
+    try:
+        result = await subject_preference_repository.submit_preferences(
+            faculty_id=auth_ctx.uid,
+            department_id=payload.department_id,
+            academic_year=payload.academic_year,
+            semester=payload.semester,
+            preferences_data=pref_dicts,
+        )
+    except AuthorizationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except RelationshipValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     await cache_manager.invalidate_preferences(department_id=payload.department_id)
     return result
 
@@ -111,7 +117,7 @@ async def list_department_preferences(
     auth_ctx: AuthContext = Depends(require_hod_or_above),
 ):
     """HOD lists all faculty preferences within their department with Cache-Aside."""
-    target_dept = department_id or auth_ctx.department_id
+    target_dept = department_id if department_id is not None else auth_ctx.department_id
     check_department_access(auth_ctx, target_dept)
 
     filters = {"department_id": target_dept}
@@ -142,7 +148,7 @@ async def review_preferences_by_hod(
     payload: HODPreferenceReview,
     auth_ctx: AuthContext = Depends(require_hod_or_above),
 ):
-    """HOD reviews, accepts, or modifies faculty subject preferences."""
+    """HOD reviews, approves, or modifies-and-approves faculty subject preferences."""
     existing = await subject_preference_repository.get_or_raise(pref_id)
     check_department_access(auth_ctx, existing.get("department_id"))
 
@@ -152,12 +158,18 @@ async def review_preferences_by_hod(
         else None
     )
 
-    updated = await subject_preference_repository.hod_review_preferences(
-        pref_id=pref_id,
-        status=payload.status,
-        hod_comments=payload.hod_comments,
-        hod_modified_preferences=modified_list,
-    )
+    try:
+        updated = await subject_preference_repository.hod_review_preferences(
+            pref_id=pref_id,
+            status=payload.status,
+            hod_comments=payload.hod_comments,
+            hod_modified_preferences=modified_list,
+            actor_uid=auth_ctx.uid,
+        )
+    except AuthorizationError as exc:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    except RelationshipValidationError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
     await cache_manager.invalidate_preferences(department_id=existing.get("department_id"))
     return updated
 
@@ -194,7 +206,7 @@ async def get_finalized_preferences_for_coordinator(
     """
     Department Coordinator retrieves finalized preferences to generate and edit department timetable.
     """
-    target_dept = department_id or auth_ctx.department_id
+    target_dept = department_id if department_id is not None else auth_ctx.department_id
     check_department_access(auth_ctx, target_dept)
 
     cache_key = cache_manager.key_preferences_list(
@@ -212,3 +224,32 @@ async def get_finalized_preferences_for_coordinator(
         ),
         ttl_seconds=settings.CACHE_TTL_PREFERENCES,
     )
+
+
+@router.get("/{pref_id}/history", response_model=Dict[str, Any])
+async def get_preference_approval_history(
+    pref_id: str,
+    auth_ctx: AuthContext = Depends(require_faculty_or_above),
+):
+    """Returns auditable approval & modification history for a preference submission."""
+    pref = await subject_preference_repository.get_or_raise(pref_id)
+    if auth_ctx.role == UserRole.FACULTY and pref.get("faculty_id") != auth_ctx.uid:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Faculty can only view approval history for their own preferences.",
+        )
+    if auth_ctx.role != UserRole.FACULTY:
+        check_department_access(auth_ctx, pref.get("department_id"))
+    return {
+        "pref_id": pref.get("id", pref_id),
+        "faculty_id": pref.get("faculty_id"),
+        "department_id": pref.get("department_id"),
+        "academic_year": pref.get("academic_year"),
+        "semester": pref.get("semester"),
+        "status": pref.get("status"),
+        "version": pref.get("version", 1),
+        "approved_by": pref.get("approved_by"),
+        "approved_at": pref.get("approved_at"),
+        "modification_summary": pref.get("modification_summary"),
+        "approval_history": pref.get("approval_history", []),
+    }

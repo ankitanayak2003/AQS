@@ -228,6 +228,22 @@ def test_cpsat_solver_two_batch_practical_and_ipcc():
     ]
 
     rooms = [Room(id="room_lh1", name="LH-201", capacity=60)]
+    faculty = {
+        "fac_sneha": FacultyProfile(
+            id="fac_sneha",
+            name="Fixture Faculty A",
+            email="sneha.fixture@example.edu",
+            department_id="dept_aids",
+            min_weekly_hours=0,
+        ),
+        "fac_ananya": FacultyProfile(
+            id="fac_ananya",
+            name="Fixture Faculty B",
+            email="ananya.fixture@example.edu",
+            department_id="dept_aids",
+            min_weekly_hours=0,
+        ),
+    }
     labs = [
         Lab(id="lab_cc1", name="AI Lab 1", capacity=30, is_available=True),
         Lab(id="lab_cc2", name="AI Lab 2", capacity=30, is_available=True),
@@ -247,7 +263,7 @@ def test_cpsat_solver_two_batch_practical_and_ipcc():
         request=req,
         subjects=subs,
         allotments=allotments,
-        faculty_profiles={},
+        faculty_profiles=faculty,
         rooms=rooms,
         labs=labs,
         institutional_locked_slots=locked,
@@ -305,6 +321,15 @@ def test_cpsat_solver_excludes_unavailable_labs():
     ]
 
     allotments = [{"subject_id": "sub_ds_lab", "faculty_id": "fac_ananya"}]
+    faculty = {
+        "fac_ananya": FacultyProfile(
+            id="fac_ananya",
+            name="Fixture Faculty",
+            email="ananya.fixture@example.edu",
+            department_id="dept_aids",
+            min_weekly_hours=0,
+        )
+    }
     rooms = [Room(id="room_lh1", name="LH-201", capacity=60)]
     labs = [
         Lab(id="lab_broken", name="Broken Lab", capacity=30, is_available=False, availability_status="MAINTENANCE"),
@@ -315,7 +340,7 @@ def test_cpsat_solver_excludes_unavailable_labs():
         request=req,
         subjects=subs,
         allotments=allotments,
-        faculty_profiles={},
+        faculty_profiles=faculty,
         rooms=rooms,
         labs=labs,
     )
@@ -358,12 +383,22 @@ def test_cpsat_solver_honors_faculty_ranked_preferences():
             ],
         )
     ]
+    faculty = {
+        "fac_rajesh": FacultyProfile(
+            id="fac_rajesh",
+            name="Fixture Faculty",
+            email="rajesh.fixture@example.edu",
+            department_id="dept_aids",
+            max_weekly_hours=16,
+            min_weekly_hours=0,
+        )
+    }
 
     res = timetable_solver.solve(
         request=req,
         subjects=[sub1, sub2],
         allotments=allotments,
-        faculty_profiles={},
+        faculty_profiles=faculty,
         rooms=[Room(id="room_1", name="LH-1", capacity=60)],
         labs=[],
         faculty_preferences=prefs,

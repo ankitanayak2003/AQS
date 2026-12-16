@@ -4,9 +4,10 @@ from typing import List, Optional
 from fastapi import APIRouter, Depends, Query, HTTPException, status
 from app.models.entities import WorkloadRecord, SemesterType, UserRole
 from app.schemas.entities import WorkloadRecordCreate, WorkloadRecordUpdate
-from app.repositories import workload_record_repository
+from app.repositories import faculty_repository, workload_record_repository
 from app.core.config import settings
 from app.core.cache import cache_manager
+from app.services.solver import BASIC_SCIENCE_DEPT_IDS
 from app.core.dependencies import (
     require_coordinator_or_admin,
     require_faculty_or_above,
@@ -41,13 +42,19 @@ async def recalculate_workload(
 ):
     """
     Recalculates authoritative workload from actual timetable assignments and institutional duties.
+    Verifies faculty ownership and department authorization before any recalculation or write.
     """
+    fac = await faculty_repository.get_or_raise(faculty_id)
+    fac_dept = fac.get("department_id")
+    check_department_access(auth_ctx, fac_dept)
+
     from app.services.workload_service import workload_service
     try:
         record = await workload_service.recalculate_and_persist_faculty_workload(
             faculty_id=faculty_id,
             academic_year=academic_year,
             semester=semester,
+            department_id=fac_dept,
         )
         return WorkloadRecord(**record)
     except ValueError as e:
@@ -76,10 +83,14 @@ async def list_workload_records(
     actual_offset = getattr(offset, "default", offset) if not isinstance(offset, int) else offset
 
     filters = {}
+    bs_unscoped = False
     if not auth_ctx.is_admin:
-        target_dept = department_id or auth_ctx.department_id
-        check_department_access(auth_ctx, target_dept)
-        filters["department_id"] = auth_ctx.department_id
+        if auth_ctx.is_basic_science_coordinator and department_id is None:
+            bs_unscoped = True
+        else:
+            target_dept = department_id if department_id is not None else auth_ctx.department_id
+            check_department_access(auth_ctx, target_dept)
+            filters["department_id"] = department_id if (auth_ctx.is_basic_science_coordinator and department_id) else auth_ctx.department_id
     elif department_id:
         filters["department_id"] = department_id
 
@@ -96,13 +107,25 @@ async def list_workload_records(
 
     cache_key = None
     if actual_offset == 0 and not faculty_id and is_overloaded is None:
-        effective_dept = filters.get("department_id")
-        cache_key = cache_manager.key_workload_list(department_id=effective_dept, academic_year=academic_year)
+        effective_dept = "basic_science_scope" if bs_unscoped else filters.get("department_id")
+        cache_key = cache_manager.key_workload_list(
+            department_id=effective_dept,
+            academic_year=academic_year,
+            semester=actual_semester,
+            semester_type=semester_type.value if semester_type else None,
+        )
         cached = await cache_manager.get(cache_key)
         if cached is not None:
             return cached
 
-    results = await workload_record_repository.list_all(filters=filters, limit=actual_limit, offset=actual_offset)
+    if bs_unscoped:
+        all_bs_results = await workload_record_repository.list_all_paginated(
+            filters=filters,
+            in_filter=("department_id", sorted(BASIC_SCIENCE_DEPT_IDS)),
+        )
+        results = all_bs_results[actual_offset : actual_offset + actual_limit]
+    else:
+        results = await workload_record_repository.list_all(filters=filters, limit=actual_limit, offset=actual_offset)
     if cache_key and results:
         await cache_manager.set(cache_key, results, ttl_seconds=settings.CACHE_TTL_WORKLOAD)
     return results

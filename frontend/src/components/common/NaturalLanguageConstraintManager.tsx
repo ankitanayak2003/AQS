@@ -193,18 +193,35 @@ export const NaturalLanguageConstraintManager: React.FC<NaturalLanguageConstrain
 
   const handleApplyPreview = async () => {
     if (!preview || !preview.is_safe || !preview.is_supported) return;
+    if (preview.operation === 'QUERY') {
+      setFeedback({ type: 'info', message: preview.explanation || 'Query operations do not modify stored constraints.' });
+      return;
+    }
     setIsApplying(true);
     try {
+      const remainingAdditional = preview.additional_constraints || [];
       await aqsApi.applyConstraintOperation({
         ...preview,
         scope_id: preview.scope_id || departmentId || 'ALL',
       });
-      setFeedback({
-        type: 'success',
-        message: `Successfully applied: ${preview.rule_name || preview.name || preview.target_rule_type}`,
-      });
-      setPreview(null);
-      setInstruction('');
+      if (remainingAdditional.length > 0) {
+        const [nextItem, ...rest] = remainingAdditional;
+        setFeedback({
+          type: 'info',
+          message: `Applied ${preview.rule_name || preview.target_rule_type}. ${remainingAdditional.length} additional constraint(s) require separate confirmation below.`,
+        });
+        setPreview({
+          ...nextItem,
+          additional_constraints: rest,
+        });
+      } else {
+        setFeedback({
+          type: 'success',
+          message: `Successfully applied: ${preview.rule_name || preview.name || preview.target_rule_type}`,
+        });
+        setPreview(null);
+        setInstruction('');
+      }
       await fetchConstraints();
       onConstraintsChanged?.();
     } catch (err: any) {
@@ -543,6 +560,21 @@ export const NaturalLanguageConstraintManager: React.FC<NaturalLanguageConstrain
                           <span className="font-semibold text-ink">{preview.weight ?? preview.requested_weight ?? 10}</span>
                         </div>
                       </div>
+
+                      {preview.additional_constraints && preview.additional_constraints.length > 0 && (
+                        <div className="p-2.5 bg-amber-50/80 border border-amber-300 rounded text-[11px] text-amber-900 space-y-1">
+                          <span className="font-semibold block">
+                            Additional Recognized Constraints ({preview.additional_constraints.length}) — Require Separate Confirmation:
+                          </span>
+                          <ul className="list-disc pl-4 space-y-0.5 font-mono text-[10px]">
+                            {preview.additional_constraints.map((extra, idx) => (
+                              <li key={idx}>
+                                {extra.rule_name || extra.target_rule_type} ({extra.operation}, weight {extra.weight})
+                              </li>
+                            ))}
+                          </ul>
+                        </div>
+                      )}
 
                       <div className="flex items-center justify-end gap-2 pt-1">
                         <button

@@ -38,3 +38,9 @@ class AuthorizationError(Exception):
 class UnauthorizedScopeError(AuthorizationError):
     """Raised when caller lacks authority over the requested constraint scope."""
     pass
+
+
+class ConcurrencyConflictError(Exception):
+    """Raised when an optimistic concurrency check detects a concurrent modification."""
+    def __init__(self, message: str = "Concurrent modification detected during atomic transaction."):
+        super().__init__(message)

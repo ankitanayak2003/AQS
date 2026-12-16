@@ -106,25 +106,34 @@ class ConstraintManager:
             logger.info("Seeded %d default institutional soft constraints.", len(DEFAULT_SEED_CONSTRAINTS))
 
     async def get_active_constraints(
-        self, department_id: Optional[str] = None
+        self,
+        department_id: Optional[str] = None,
+        seed_if_empty: bool = True,
+        is_first_year: bool = False,
     ) -> List[Dict[str, Any]]:
         """
         Returns all active soft constraints applicable to this generation run.
         Enforces scope precedence:
-        - Department overrides take precedence over Institutional defaults.
-        - Basic Science overrides take precedence for First Year runs.
+        - Department overrides take precedence over Basic Science / Institutional defaults.
+        - Basic Science overrides take precedence over Institutional defaults for First Year runs.
         """
-        await self.ensure_defaults_seeded()
-        return await soft_constraint_repository.get_active_constraints(department_id=department_id)
+        if seed_if_empty:
+            await self.ensure_defaults_seeded()
+        return await soft_constraint_repository.get_active_constraints(
+            department_id=department_id,
+            is_first_year=is_first_year,
+        )
 
     async def list_all_constraints(
         self,
         department_id: Optional[str] = None,
         category: Optional[str] = None,
         is_enabled: Optional[bool] = None,
+        seed_if_empty: bool = True,
     ) -> List[Dict[str, Any]]:
         """Lists all stored constraints with optional filtering and scope matching."""
-        await self.ensure_defaults_seeded()
+        if seed_if_empty:
+            await self.ensure_defaults_seeded()
         filters = {}
         if is_enabled is not None:
             filters["is_enabled"] = is_enabled
@@ -155,6 +164,19 @@ class ConstraintManager:
             rule_id = f"sc_{r_type}_{scope}"
             rule_data["id"] = rule_id
 
+        # Validate rule_type against allowlisted soft constraints
+        from app.services.constraint_catalogue import SUPPORTED_SOFT_CONSTRAINTS
+        raw_rule_type = str(rule_data.get("rule_type") or "").strip().upper()
+        if not raw_rule_type or raw_rule_type not in SUPPORTED_SOFT_CONSTRAINTS:
+            raise ValueError(f"Unsupported soft constraint rule_type '{rule_data.get('rule_type')}'.")
+        rule_data["rule_type"] = raw_rule_type
+
+        # Normalize scope_type
+        raw_scope_type = str(rule_data.get("scope_type") or "INSTITUTION").strip().upper()
+        if raw_scope_type not in {"INSTITUTION", "BASIC_SCIENCE", "DEPARTMENT"}:
+            raise ValueError(f"Unsupported constraint scope_type '{raw_scope_type}'.")
+        rule_data["scope_type"] = raw_scope_type
+
         # Validate weight if provided
         if "weight" in rule_data and rule_data["weight"] is not None:
             rule_data["weight"] = validate_constraint_weight(rule_data["weight"])
@@ -166,6 +188,8 @@ class ConstraintManager:
         self._history_stack.append({
             "action": action,
             "rule_id": rule_id,
+            "scope_type": rule_data["scope_type"],
+            "scope_id": str(rule_data.get("scope_id") or "ALL"),
             "previous_state": prev,
             "user_id": user_id,
             "timestamp": utc_now_iso(),
@@ -264,13 +288,19 @@ class ConstraintManager:
         """
         from app.core.exceptions import DuplicateEntityError, AuthorizationError
 
-        eff_scope_type = scope_type
-        eff_scope_id = scope_id or department_id
+        from app.core.dependencies import BASIC_SCIENCE_DEPARTMENTS
+        eff_scope_type = str(scope_type or "").strip().upper() or None
+        eff_scope_id = str(scope_id or department_id or "").strip().lower() or None
 
         norm_role = str(user_role or "").upper()
-        if norm_role in ("DEPARTMENT_COORDINATOR", "COORDINATOR") and eff_scope_id:
+        is_admin_role = norm_role in ("ADMIN", "CHIEF_COORDINATOR", "PRINCIPAL")
+        is_dept_scoped_role = norm_role in ("DEPARTMENT_COORDINATOR", "COORDINATOR", "HOD")
+        is_bs_role = norm_role == "BASIC_SCIENCE_COORDINATOR"
+
+        if is_dept_scoped_role:
             eff_scope_type = "DEPARTMENT"
-            eff_scope_id = str(eff_scope_id).strip().lower()
+        elif is_bs_role:
+            eff_scope_type = eff_scope_type or "BASIC_SCIENCE"
 
         # Paginate through persistent Firestore audit records with server-side ordering
         page_size = 50
@@ -314,10 +344,21 @@ class ConstraintManager:
                 e_scope_id = str(e.get("scope_id") or "ALL").strip().lower()
 
                 # RBAC and scope isolation check:
-                # Department coordinator cannot revert institutional or other departments' changes
-                if norm_role in ("DEPARTMENT_COORDINATOR", "COORDINATOR") and eff_scope_id:
-                    if e_scope_type != "DEPARTMENT" or e_scope_id != eff_scope_id:
+                # Department coordinator and HOD cannot revert institutional or other departments' changes
+                if is_dept_scoped_role:
+                    if eff_scope_id:
+                        if e_scope_type != "DEPARTMENT" or e_scope_id != eff_scope_id:
+                            continue
+                    else:
+                        if e_scope_type != "DEPARTMENT" or e.get("actor_id") != user_id:
+                            continue
+                elif is_bs_role:
+                    if e_scope_type == "INSTITUTION":
                         continue
+                    if e_scope_type == "DEPARTMENT" and e_scope_id not in BASIC_SCIENCE_DEPARTMENTS:
+                        continue
+                elif not is_admin_role:
+                    continue
                 elif eff_scope_type and eff_scope_id:
                     if e_scope_type != eff_scope_type.upper() or e_scope_id != eff_scope_id.lower():
                         continue
@@ -335,6 +376,12 @@ class ConstraintManager:
                     if self._history_stack and self._history_stack[-1].get("rule_id") == rule_id:
                         self._history_stack.pop()
 
+                    try:
+                        from app.core.cache import cache_manager
+                        await cache_manager.invalidate_scheduling_config()
+                    except Exception:
+                        pass
+
                     return result
                 except DuplicateEntityError:
                     # Concurrently claimed or reverted by another worker; retry next eligible entry
@@ -349,11 +396,35 @@ class ConstraintManager:
                 break
             cursor = entries[-1]
 
-        # 3. Fall back to in-memory stack if database has no audit entries
+        # 3. Fall back to in-memory stack if database has no audit entries (respecting scope isolation)
         if not has_database_records:
             if not self._history_stack:
                 return None
-            last_op = self._history_stack.pop()
+            matched_idx = None
+            for idx in range(len(self._history_stack) - 1, -1, -1):
+                cand = self._history_stack[idx]
+                prev_cfg = cand.get("previous_state") or {}
+                c_scope_type = str(cand.get("scope_type") or prev_cfg.get("scope_type") or "INSTITUTION").strip().upper()
+                c_scope_id = str(cand.get("scope_id") or prev_cfg.get("scope_id") or "ALL").strip().lower()
+                if is_dept_scoped_role:
+                    if eff_scope_id:
+                        if c_scope_type != "DEPARTMENT" or c_scope_id != eff_scope_id:
+                            continue
+                    else:
+                        if c_scope_type != "DEPARTMENT" or cand.get("user_id") != user_id:
+                            continue
+                elif is_bs_role:
+                    if c_scope_type == "INSTITUTION":
+                        continue
+                    if c_scope_type == "DEPARTMENT" and c_scope_id not in BASIC_SCIENCE_DEPARTMENTS:
+                        continue
+                elif not is_admin_role:
+                    continue
+                matched_idx = idx
+                break
+            if matched_idx is None:
+                return None
+            last_op = self._history_stack.pop(matched_idx)
             rule_id = last_op.get("rule_id")
             prev_state = last_op.get("previous_state")
             if prev_state is None:
