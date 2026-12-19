@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Save,
-  Send,
   Wand2,
   AlertTriangle,
   CheckCircle2,
@@ -11,7 +10,6 @@ import {
   Trash2,
   Loader2,
   Sparkles,
-  Sliders,
 } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
 import { useDragAutoScroll } from '../../hooks/useDragAutoScroll';
@@ -96,34 +94,6 @@ export const DeptTimetableEditor: React.FC = () => {
 
   // Soft Constraints Modal State
   const [isConstraintManagerOpen, setIsConstraintManagerOpen] = useState(false);
-
-  // Draft Workload & Placements Summary
-  const scheduleStats = useMemo(() => {
-    let totalPeriods = 0;
-    let labPeriods = 0;
-    let theoryPeriods = 0;
-    const facultySet = new Set<string>();
-
-    placements.forEach((p) => {
-      totalPeriods += p.duration || 1;
-      const isLab = (p.duration || 1) >= 2 || (p.room && p.room.toLowerCase().includes('lab')) || (p.subjectCode && p.subjectCode.toLowerCase().includes('lab'));
-      if (isLab) {
-        labPeriods += p.duration || 1;
-      } else {
-        theoryPeriods += p.duration || 1;
-      }
-      if (p.facultyName && p.facultyName !== 'Unassigned' && p.facultyName !== 'Staff') {
-        p.facultyName.split(',').forEach((f) => facultySet.add(f.trim()));
-      }
-    });
-
-    return {
-      totalPeriods,
-      theoryPeriods,
-      labPeriods,
-      facultyCount: facultySet.size,
-    };
-  }, [placements]);
 
   // Drag-and-drop / Drop Modal
   const [pendingDrop, setPendingDrop] = useState<{

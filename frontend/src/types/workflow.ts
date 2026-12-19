@@ -204,6 +204,7 @@ export interface CycleSectionTimetable {
 }
 
 export interface FacultyAdditionalDuty {
+  id?: string;
   role: string;
   hours: number;
 }

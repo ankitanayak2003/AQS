@@ -1,6 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import {
-  Layers,
   Wand2,
   Plus,
   CheckCircle2,
