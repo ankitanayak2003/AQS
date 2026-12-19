@@ -413,3 +413,110 @@ export function categorizeBasicScienceFaculty<T extends { name: string; departme
     otherDepartmentNames: otherFac.map((f) => f.name),
   };
 }
+
+export interface MergeableLabPlacement {
+  id: string;
+  day: string;
+  startPeriod: number;
+  duration: number;
+  subjectId?: string;
+  subjectCode?: string;
+  facultyId?: string;
+  coFacultyIds?: string[];
+  facultyName?: string;
+  roomId?: string;
+  labId?: string;
+  room?: string;
+  batch?: string | null;
+  is_lab?: boolean;
+  is_practical?: boolean;
+  isMerged?: boolean;
+  practicalSessionId?: string;
+}
+
+/**
+ * Merges consecutive laboratory slot records belonging to the exact same
+ * practical placement into one continuous multi-period placement for UI display
+ * without creating duplicate records.
+ */
+export function mergeConsecutiveLabPlacements<T extends MergeableLabPlacement>(
+  placements: T[]
+): T[] {
+  if (!Array.isArray(placements) || placements.length <= 1) {
+    return placements;
+  }
+
+  const normStr = (v?: string | null) => String(v ?? '').trim();
+  const normBatch = (v?: string | null) => String(v || 'WHOLE_SECTION').trim().toUpperCase();
+  const normCoFac = (arr?: string[]) =>
+    Array.isArray(arr) ? [...arr].map((x) => normStr(x)).filter(Boolean).sort().join('|') : '';
+
+  const isLabPlacement = (p: T) =>
+    Boolean(p.is_lab || p.is_practical || p.labId || p.practicalSessionId);
+
+  const canMerge = (a: T, b: T): boolean => {
+    if (!isLabPlacement(a) || !isLabPlacement(b)) return false;
+    if (normStr(a.day).toUpperCase() !== normStr(b.day).toUpperCase()) return false;
+    if ((a.startPeriod || 1) + (a.duration || 1) !== (b.startPeriod || 1)) return false;
+    if (normBatch(a.batch) !== normBatch(b.batch)) return false;
+
+    const sessA = normStr(a.practicalSessionId);
+    const sessB = normStr(b.practicalSessionId);
+    if (sessA || sessB) {
+      if (sessA !== sessB) return false;
+    }
+
+    if (normStr(a.subjectId) !== normStr(b.subjectId)) return false;
+    if (normStr(a.subjectCode) !== normStr(b.subjectCode)) return false;
+    if (normStr(a.facultyId) !== normStr(b.facultyId)) return false;
+    if (normStr(a.facultyName) !== normStr(b.facultyName)) return false;
+    if (normCoFac(a.coFacultyIds) !== normCoFac(b.coFacultyIds)) return false;
+    if (normStr(a.labId) !== normStr(b.labId)) return false;
+    if (normStr(a.roomId) !== normStr(b.roomId)) return false;
+    if (normStr(a.room) !== normStr(b.room)) return false;
+
+    return true;
+  };
+
+  const sorted = [...placements].sort((a, b) => {
+    const dayCmp = normStr(a.day).localeCompare(normStr(b.day));
+    if (dayCmp !== 0) return dayCmp;
+    const pCmp = (a.startPeriod || 1) - (b.startPeriod || 1);
+    if (pCmp !== 0) return pCmp;
+    return normBatch(a.batch).localeCompare(normBatch(b.batch));
+  });
+
+  const merged: T[] = [];
+  for (const item of sorted) {
+    const matchIdx = merged.findIndex((existing) => canMerge(existing, item));
+    if (matchIdx >= 0) {
+      const target = merged[matchIdx];
+      merged[matchIdx] = {
+        ...target,
+        duration: (target.duration || 1) + (item.duration || 1),
+        isMerged: true,
+      };
+    } else {
+      merged.push({ ...item });
+    }
+  }
+
+  return merged;
+}
+
+/**
+ * Returns true when a placement would exceed Periods 1..7 or span across
+ * the institutional Tea Break (between Periods 2 and 3) or Lunch Break
+ * (between Periods 4 and 5).
+ */
+export function violatesProtectedBreak(startPeriod: number, duration: number): boolean {
+  const dur = Math.max(1, duration || 1);
+  const endPeriod = startPeriod + dur - 1;
+  if (startPeriod < 1 || endPeriod > 7) return true;
+  if (dur > 1) {
+    const crossesTeaBreak = startPeriod <= 2 && endPeriod >= 3;
+    const crossesLunchBreak = startPeriod <= 4 && endPeriod >= 5;
+    if (crossesTeaBreak || crossesLunchBreak) return true;
+  }
+  return false;
+}

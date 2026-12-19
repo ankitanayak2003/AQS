@@ -8,6 +8,7 @@ import {
   GripVertical,
   Calendar,
   X,
+  Trash2,
   Loader2,
   Sparkles,
   Sliders,
@@ -21,8 +22,9 @@ import {
 import { GeneratorCourseTable, GeneratorCourseItem } from '../common/GeneratorCourseTable';
 import { TimetableRoomSelector } from '../common/TimetableRoomSelector';
 import { NaturalLanguageConstraintManager } from '../common/NaturalLanguageConstraintManager';
+import { ClearTimetableConfirmModal } from '../common/ClearTimetableConfirmModal';
 import { aqsApi } from '../../services/api';
-import { resolveSectionAllocation, shouldApplyRemotePlacements } from '../../utils/syncIntegrity';
+import { resolveSectionAllocation, shouldApplyRemotePlacements, mergeConsecutiveLabPlacements, violatesProtectedBreak } from '../../utils/syncIntegrity';
 
 const ACADEMIC_YEARS = ['2026–2027', '2025–2026', '2027–2028'];
 const STUDENT_YEARS = ['Second Year', 'Third Year', 'Fourth Year'];
@@ -45,6 +47,10 @@ export const DeptTimetableEditor: React.FC = () => {
     activeDepartmentCode,
     deptSubjects,
     deptTimetables,
+    departmentFaculty,
+    crossDepartmentFaculty,
+    labs,
+    rooms,
     subjectAllocations,
     saveDeptSectionTimetable,
     publishDeptSectionTimetable,
@@ -86,6 +92,7 @@ export const DeptTimetableEditor: React.FC = () => {
   const [clashes, setClashes] = useState<ClashRecord[]>([]);
   const [hasRunClashCheck, setHasRunClashCheck] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
 
   // Soft Constraints Modal State
   const [isConstraintManagerOpen, setIsConstraintManagerOpen] = useState(false);
@@ -302,9 +309,18 @@ export const DeptTimetableEditor: React.FC = () => {
     e.dataTransfer.effectAllowed = 'copy';
   };
 
+  // Drag placed cell to move (matches Basic Science CycleTimetableEditor)
+  const handlePlacementDragStart = (e: React.DragEvent, placement: DeptPlacement) => {
+    if (isPublished) return;
+    e.dataTransfer.setData(
+      'application/json',
+      JSON.stringify({ type: 'MOVE_PLACEMENT', placementId: placement.id })
+    );
+    e.dataTransfer.effectAllowed = 'move';
+  };
+
   const handleDragOver = (e: React.DragEvent, cellId: string) => {
     e.preventDefault();
-    e.dataTransfer.dropEffect = 'copy';
     setDragOverCell(cellId);
   };
 
@@ -322,6 +338,63 @@ export const DeptTimetableEditor: React.FC = () => {
     if (isPublished) return;
 
     try {
+      const jsonRaw = e.dataTransfer.getData('application/json');
+      if (jsonRaw) {
+        const data = JSON.parse(jsonRaw);
+        if (data.type === 'MOVE_PLACEMENT') {
+          const moveId = data.placementId;
+          const target = placements.find((p) => p.id === moveId);
+          if (!target) return;
+
+          const dur = target.duration || 1;
+          if (violatesProtectedBreak(startPeriod, dur)) {
+            setToastMsg({
+              type: 'error',
+              text: 'Cannot place this session: Tea break and lunch break are protected institutional periods.',
+            });
+            setTimeout(() => setToastMsg(null), 4000);
+            return;
+          }
+
+          const targetBatch = String((target as any).batch || 'WHOLE_SECTION').toUpperCase();
+          const overlapping = placements.filter((p) => {
+            if (p.id === moveId || p.day !== day) return false;
+            const overlapsTime =
+              Math.max(p.startPeriod, startPeriod) <
+              Math.min(p.startPeriod + p.duration, startPeriod + dur);
+            if (!overlapsTime) return false;
+            const pBatch = String((p as any).batch || 'WHOLE_SECTION').toUpperCase();
+            return targetBatch === 'WHOLE_SECTION' || pBatch === 'WHOLE_SECTION' || targetBatch === pBatch;
+          });
+
+          if (overlapping.some((p) => p.isLockedSlot)) {
+            setToastMsg({
+              type: 'error',
+              text: `Cannot move "${target.subjectCode || target.subjectTitle}": destination overlaps an institutional fixed slot.`,
+            });
+            setTimeout(() => setToastMsg(null), 4000);
+            return;
+          }
+
+          const overlappingIds = new Set(overlapping.map((p) => p.id));
+          isDirtyRef.current = true;
+          setPlacements((prev) =>
+            prev
+              .filter((p) => !overlappingIds.has(p.id))
+              .map((p) => (p.id === moveId ? { ...p, day, startPeriod } : p))
+          );
+          setToastMsg({
+            type: overlappingIds.size > 0 ? 'info' : 'success',
+            text:
+              overlappingIds.size > 0
+                ? `Moved "${target.subjectCode || target.subjectTitle}" to ${day} Period ${startPeriod}. Replaced ${overlappingIds.size} overlapping placement(s).`
+                : `Moved "${target.subjectCode || target.subjectTitle}" to ${day} Period ${startPeriod}.`,
+          });
+          setTimeout(() => setToastMsg(null), 3500);
+          return;
+        }
+      }
+
       const dataStr = e.dataTransfer.getData('text/plain');
       if (!dataStr) return;
       const parsed = JSON.parse(dataStr);
@@ -351,6 +424,13 @@ export const DeptTimetableEditor: React.FC = () => {
       return;
     }
     const { day, startPeriod, subjectId, subjectCode, subjectTitle, facultyName } = pendingDrop;
+    if (violatesProtectedBreak(startPeriod, modalDuration)) {
+      setToastMsg({
+        type: 'error',
+        text: 'Cannot place this session: Tea break and lunch break are protected institutional periods.',
+      });
+      return;
+    }
 
     // Remove any overlapping placements
     const filtered = placements.filter((p) => {
@@ -387,8 +467,18 @@ export const DeptTimetableEditor: React.FC = () => {
 
   const handleDeletePlacement = (placementId: string) => {
     if (isPublished) return;
+    const target = placements.find((p) => p.id === placementId);
     isDirtyRef.current = true;
     setPlacements((prev) => prev.filter((p) => p.id !== placementId));
+    setToastMsg({
+      type: 'info',
+      text: `Removed "${target?.subjectCode || target?.subjectTitle || 'placement'}" from timetable. Click "Save Draft" to persist.`,
+    });
+    setTimeout(() => setToastMsg(null), 3500);
+  };
+
+  const isClashingPlacement = (id: string) => {
+    return clashes.some((c) => c.placementId === id);
   };
 
   // Clash Check Engine
@@ -547,32 +637,53 @@ export const DeptTimetableEditor: React.FC = () => {
       }
 
       if (res && res.slots && res.slots.length > 0) {
-        // Map backend CP-SAT generated slots to DeptPlacement
+        const allFacPool = [...departmentFaculty, ...crossDepartmentFaculty];
+        // Map backend CP-SAT generated slots to DeptPlacement with human-readable labels
         const mappedPlacements: DeptPlacement[] = res.slots.map((s: any) => {
           const rawDay = s.day || 'Monday';
           const dayName = (rawDay.charAt(0).toUpperCase() + rawDay.slice(1).toLowerCase()) as any;
+          const matchedSub = deptSubjects.find(
+            (sub) => sub.id === s.subject_id || (sub.courseCode && sub.courseCode === s.subject_code)
+          );
+          const matchedFac = allFacPool.find((f) => f.id === s.faculty_id);
+          const matchedLab = s.lab_id ? labs.find((l: any) => l.id === s.lab_id) : undefined;
+          const matchedRoom = s.room_id ? rooms.find((r: any) => r.id === s.room_id) : undefined;
+          const readableFaculty =
+            matchedFac?.name ||
+            s.faculty_name ||
+            (s.faculty_id && s.faculty_id !== 'fac_unassigned' ? s.faculty_id : 'Unassigned');
+          const readableRoom = s.lab_id
+            ? matchedLab?.name || `Lab: ${s.lab_id}`
+            : s.room_name && !String(s.room_name).toLowerCase().includes('provisional')
+            ? s.room_name
+            : matchedRoom?.name ||
+              (s.room_id && s.room_id !== 'LH-201' && s.room_id !== 'room_default' && !String(s.room_id).toLowerCase().includes('provisional')
+                ? s.room_id
+                : undefined);
           return {
             id: s.id,
             day: dayName,
             startPeriod: s.slot_number,
             duration: s.duration_slots || 1,
             subjectId: s.subject_id ?? undefined,
-            subjectCode: s.subject_id,
-            subjectTitle: s.allocation_notes || s.subject_id,
+            subjectCode: matchedSub?.courseCode || s.subject_code || '',
+            subjectTitle: matchedSub?.courseTitle || s.subject_name || s.subject_code || 'Course',
             facultyId: s.faculty_id && s.faculty_id !== 'fac_unassigned' ? s.faculty_id : undefined,
             coFacultyIds: Array.isArray(s.co_faculty_ids) ? s.co_faculty_ids : undefined,
-            facultyName: s.faculty_id,
-            room: s.lab_id ? `Lab: ${s.lab_id}` : (s.room_id && s.room_id !== 'LH-201' && s.room_id !== 'room_default' && !s.room_id.toLowerCase().includes('provisional') ? s.room_id : undefined),
+            facultyName: readableFaculty,
+            room: readableRoom,
             roomId: s.room_id && s.room_id !== 'room_default' ? s.room_id : undefined,
             labId: s.lab_id || undefined,
             is_practical: Boolean(s.is_practical ?? s.is_lab ?? false),
             is_lab: Boolean(s.is_lab ?? false),
+            practicalSessionId: s.practical_session_id ?? undefined,
             batch: s.batch ?? null,
           } as DeptPlacement & { batch?: string | null };
         });
 
+        const mergedPlacements = mergeConsecutiveLabPlacements(mappedPlacements);
         isDirtyRef.current = true;
-        setPlacements(mappedPlacements);
+        setPlacements(mergedPlacements);
         setIsPublished(false);
         setIsDraft(true);
         setClashes([]);
@@ -670,6 +781,80 @@ export const DeptTimetableEditor: React.FC = () => {
     }
   };
 
+  // Clear All Timetable Slots for Selected Section
+  const handleRequestClearAll = () => {
+    if (isPublished) {
+      setToastMsg({
+        type: 'error',
+        text: 'Cannot clear a finalized timetable. Click "Reopen Draft" first.',
+      });
+      return;
+    }
+    if (!canPersistToBackend) {
+      setToastMsg({
+        type: 'error',
+        text: 'Cannot clear timetable: backend synchronization is pending or failed. Please retry sync first.',
+      });
+      return;
+    }
+    setShowClearConfirm(true);
+  };
+
+  const handleConfirmClearAll = async () => {
+    if (isPublished || !canPersistToBackend || isSaving) return;
+    const initiatedKey = timetableKey;
+
+    isDirtyRef.current = true;
+    setIsSaving(true);
+    const clearedData: DeptSectionTimetable = {
+      academicYear: selectedAcademicYear,
+      studentYear: selectedStudentYear,
+      semester: selectedSemester,
+      department: activeDepartmentCode || '',
+      section: selectedSection,
+      placements: [],
+      isDraft: true,
+      isPublished: false,
+      lastSaved: new Date().toLocaleString('en-US', {
+        year: 'numeric',
+        month: 'short',
+        day: '2-digit',
+        hour: '2-digit',
+        minute: '2-digit',
+      }),
+    };
+    try {
+      await saveDeptSectionTimetable(initiatedKey, clearedData);
+      if (!isMountedRef.current || activeScopeRef.current !== initiatedKey) {
+        return;
+      }
+      isDirtyRef.current = false;
+      setPlacements([]);
+      setIsDraft(true);
+      setIsPublished(false);
+      setClashes([]);
+      setHasRunClashCheck(false);
+      setShowClearConfirm(false);
+      setToastMsg({
+        type: 'success',
+        text: 'All timetable slots cleared successfully.',
+      });
+    } catch (err: any) {
+      console.error('Failed to clear Dept timetable:', err);
+      if (isMountedRef.current && activeScopeRef.current === initiatedKey) {
+        setShowClearConfirm(false);
+        setToastMsg({
+          type: 'error',
+          text: `Failed to clear timetable slots: ${err?.message || 'Network/Server Error'}. Your existing placements have been preserved.`,
+        });
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsSaving(false);
+      }
+    }
+  };
+
   // Publish Timetable
   const handlePublishTimetable = async () => {
     if (!canPersistToBackend) {
@@ -680,7 +865,10 @@ export const DeptTimetableEditor: React.FC = () => {
       return;
     }
     if (clashes.length > 0) {
-      alert('Cannot publish timetable with active clashes. Please resolve all conflicts first.');
+      setToastMsg({
+        type: 'error',
+        text: 'Cannot finalize timetable with active clashes. Please resolve all conflicts first.',
+      });
       return;
     }
     const initiatedKey = timetableKey;
@@ -723,7 +911,7 @@ export const DeptTimetableEditor: React.FC = () => {
       setIsDraft(false);
       setToastMsg({
         type: 'success',
-        text: `Timetable published officially for ${initiatedYear} (${initiatedSection})! Verified 0 clashes.`,
+        text: `Timetable finalized for ${initiatedYear} (${initiatedSection})! Verified 0 clashes.`,
       });
       setTimeout(() => setToastMsg(null), 5000);
     } catch (err: any) {
@@ -788,6 +976,33 @@ export const DeptTimetableEditor: React.FC = () => {
         </div>
       )}
 
+      {/* Toast Notification Banner (matches Basic Science CycleTimetableEditor) */}
+      {toastMsg && (
+        <div
+          className={`p-3 rounded-card text-xs flex items-center justify-between border shadow-crisp transition-all animate-fade-in ${
+            toastMsg.type === 'success'
+              ? 'bg-emerald-50 text-emerald-950 border-emerald-300'
+              : toastMsg.type === 'error'
+              ? 'bg-rose-50 text-rose-950 border-rose-300'
+              : 'bg-canvas-muted text-ink border-border-beige'
+          }`}
+        >
+          <div className="flex items-center gap-2">
+            {toastMsg.type === 'success' && <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />}
+            {toastMsg.type === 'error' && <AlertTriangle className="w-4 h-4 text-rose-600 flex-shrink-0" />}
+            {toastMsg.type === 'info' && <Calendar className="w-4 h-4 text-primary flex-shrink-0" />}
+            <span className="font-medium">{toastMsg.text}</span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setToastMsg(null)}
+            className="text-ink-muted hover:text-ink ml-3"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
+
       {/* Selector Card (Exact Dean layout & sizing) */}
       <div className="p-3.5 sm:p-4 bg-surface rounded-card border border-border-beige shadow-crisp space-y-3">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-2.5 border-b border-border-beige">
@@ -801,7 +1016,7 @@ export const DeptTimetableEditor: React.FC = () => {
               </span>
               {isPublished ? (
                 <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-300">
-                  Published
+                  Finalized
                 </span>
               ) : isDraft ? (
                 <span className="px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider bg-amber-100 text-amber-800 border border-amber-300">
@@ -879,17 +1094,31 @@ export const DeptTimetableEditor: React.FC = () => {
                 type="button"
                 onClick={handlePublishTimetable}
                 disabled={clashes.length > 0 || isSaving || !canPersistToBackend}
-                className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded transition-colors shadow-crisp-sm ${
+                className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded transition-colors shadow-crisp-sm ${
                   clashes.length > 0 || isSaving || !canPersistToBackend
-                    ? 'bg-canvas-muted text-ink-light cursor-not-allowed'
+                    ? 'bg-canvas-muted text-ink-light border border-border-beige cursor-not-allowed'
                     : 'bg-emerald-700 hover:bg-emerald-800 text-white shadow-crisp'
                 }`}
-                title={clashes.length > 0 ? 'Resolve clashes before publishing' : 'Publish official timetable'}
+                title={clashes.length > 0 ? 'Resolve clashes before finalizing' : 'Finalize timetable'}
               >
-                <Send className="w-3.5 h-3.5" />
-                <span>Publish Timetable</span>
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Finalize Timetable</span>
               </button>
             )}
+            <button
+              type="button"
+              onClick={handleRequestClearAll}
+              disabled={isSaving || isGenerating || !canPersistToBackend}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border transition-colors shadow-crisp-sm ${
+                isPublished || isSaving || isGenerating || !canPersistToBackend
+                  ? 'bg-canvas-muted text-ink-light border-border-beige cursor-not-allowed'
+                  : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-300'
+              }`}
+              title={isPublished ? 'Reopen draft before clearing' : 'Clear all timetable slots for this section'}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear All</span>
+            </button>
           </div>
         </div>
 
@@ -964,62 +1193,6 @@ export const DeptTimetableEditor: React.FC = () => {
           </div>
         </div>
       </div>
-
-      {/* Draft Workload & Schedule Metrics Bar */}
-      <div className="px-4 py-2.5 bg-canvas-paper rounded-card border border-border-beige shadow-crisp-sm flex flex-wrap items-center justify-between gap-3 text-xs">
-        <div className="flex items-center gap-4 flex-wrap">
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-ink-light">Total Slots:</span>
-            <span className="font-bold text-ink">{scheduleStats.totalPeriods} hrs</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-ink-light">Theory:</span>
-            <span className="font-bold text-ink">{scheduleStats.theoryPeriods} hrs</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-ink-light">Practical / Lab:</span>
-            <span className="font-bold text-ink">{scheduleStats.labPeriods} hrs</span>
-          </div>
-          <div className="flex items-center gap-1.5">
-            <span className="text-[10px] font-mono uppercase tracking-wider text-ink-light">Active Faculty:</span>
-            <span className="font-bold text-ink">{scheduleStats.facultyCount}</span>
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <span className="text-[11px] text-ink-muted">Scheduling Engine:</span>
-          <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold bg-emerald-100 text-emerald-800 border border-emerald-300">
-            CP-SAT Lab-First
-          </span>
-          <button
-            type="button"
-            onClick={() => setIsConstraintManagerOpen(true)}
-            className="text-[11px] font-semibold text-primary hover:underline flex items-center gap-1 ml-2"
-          >
-            <Sliders className="w-3 h-3" />
-            Configure Preferences
-          </button>
-        </div>
-      </div>
-
-      {toastMsg && (
-        <div
-          className={`p-3 rounded-card text-xs flex items-center gap-2 ${
-            toastMsg.type === 'success'
-              ? 'bg-emerald-50 border border-emerald-300 text-emerald-950'
-              : toastMsg.type === 'error'
-              ? 'bg-rose-50 border border-rose-300 text-rose-950'
-              : 'bg-canvas-paper border border-border-beige text-ink'
-          }`}
-        >
-          {toastMsg.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-700 flex-shrink-0" />
-          ) : (
-            <AlertTriangle className="w-4 h-4 text-rose-700 flex-shrink-0" />
-          )}
-          <span>{toastMsg.text}</span>
-        </div>
-      )}
 
       {/* Clash Report Banner */}
       {hasRunClashCheck && (
@@ -1336,6 +1509,14 @@ export const DeptTimetableEditor: React.FC = () => {
         departmentId={activeDepartmentId || undefined}
         departmentCode={activeDepartmentCode || undefined}
       />
+
+      <ClearTimetableConfirmModal
+        isOpen={showClearConfirm}
+        isClearing={isSaving}
+        sectionLabel={`${selectedStudentYear} (${selectedSection})`}
+        onCancel={() => setShowClearConfirm(false)}
+        onConfirm={() => void handleConfirmClearAll()}
+      />
     </div>
   );
 
@@ -1362,47 +1543,93 @@ export const DeptTimetableEditor: React.FC = () => {
         <td
           key={cellId}
           colSpan={colSpan}
-          className={`p-1 border border-black text-center align-middle relative transition-colors ${
-            hasDuplicateConflict ? 'bg-rose-50' : 'bg-white hover:bg-canvas-muted/20'
+          className={`p-1 border border-black align-top transition-colors ${
+            hasDuplicateConflict || cellPlacements.some((p) => isClashingPlacement(p.id))
+              ? 'bg-rose-50'
+              : 'bg-white'
           }`}
         >
           {hasDuplicateConflict && (
-            <div className="mb-1 px-1 py-0.5 rounded bg-rose-600 text-white text-[9px] font-bold">
+            <div className="mb-1 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-bold">
               Slot Conflict: {cellPlacements.length} overlapping entries
             </div>
           )}
           <div className="space-y-1">
             {cellPlacements.map((placement) => {
+              const clashing = isClashingPlacement(placement.id) || hasDuplicateConflict;
               const batchTag = (placement as any).batch;
+              const isMultiPeriod = (placement.duration || 1) >= 2;
               return (
                 <div
                   key={placement.id}
-                  className={`flex flex-col items-center justify-center p-0.5 min-h-[46px] relative group rounded ${
-                    hasDuplicateConflict ? 'border border-rose-400 bg-rose-50/70' : ''
-                  }`}
+                  draggable={!isPublished}
+                  onDragStart={(e) => handlePlacementDragStart(e, placement)}
+                  className={`group relative p-1.5 rounded border transition-all min-h-[54px] flex flex-col justify-between ${
+                    isMultiPeriod ? 'items-center text-center bg-primary-subtle/20' : 'text-left'
+                  } ${
+                    clashing
+                      ? 'border-rose-600 bg-rose-50 text-rose-950 shadow-crisp'
+                      : isMultiPeriod
+                      ? 'border-[#993366]/40 hover:border-[#993366] text-black shadow-xs'
+                      : 'border-neutral-300 bg-white hover:border-[#993366] text-black shadow-xs'
+                  } ${isPublished ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'}`}
+                  title={`Draggable Subject Slot:\n${placement.subjectTitle}\nFaculty: ${placement.facultyName}${placement.room && placement.room !== 'LH-201' && !placement.room.toLowerCase().includes('provisional') ? `\nVenue: ${placement.room}` : ''}`}
                 >
-                  {!isPublished && (
-                    <button
-                      type="button"
-                      onClick={() => handleDeletePlacement(placement.id)}
-                      className="absolute right-0.5 top-0.5 p-0.5 text-ink-light hover:text-crimson opacity-0 group-hover:opacity-100 transition-opacity"
-                      title="Remove from timetable"
-                    >
-                      <X className="w-3 h-3" />
-                    </button>
-                  )}
-                  {placement.subjectCode && placement.subjectCode.trim() !== '' && (
-                    <span className="font-mono font-bold text-primary text-[10px] leading-tight block">
-                      {placement.subjectCode}
-                      {batchTag ? ` (${batchTag})` : ''}
+                  <div className={`w-full flex items-center gap-1 ${isMultiPeriod ? 'justify-center relative' : 'justify-between'}`}>
+                    <span className="font-mono font-bold text-[#4A1525] text-xs flex items-center gap-1 flex-wrap justify-center">
+                      {placement.subjectCode || placement.subjectTitle}
+                      {batchTag && (
+                        <span className="text-[9px] px-1 rounded bg-neutral-100 text-neutral-700 font-semibold">
+                          {batchTag}
+                        </span>
+                      )}
+                      {isMultiPeriod && (
+                        <span className="text-[9px] px-1.5 rounded bg-[#993366]/10 text-[#4A1525] font-semibold border border-[#993366]/25">
+                          {placement.duration}P Lab
+                        </span>
+                      )}
                     </span>
-                  )}
-                  <span className="text-[9px] text-ink font-semibold truncate max-w-[120px] block leading-tight">
+                    {!isPublished && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          handleDeletePlacement(placement.id);
+                        }}
+                        className={`opacity-0 group-hover:opacity-100 p-0.5 text-neutral-400 hover:text-rose-600 rounded transition-opacity ${isMultiPeriod ? 'absolute right-0 top-0' : ''}`}
+                        title="Remove placement"
+                      >
+                        <Trash2 className="w-3 h-3" />
+                      </button>
+                    )}
+                  </div>
+
+                  <div
+                    className="text-[10px] font-medium text-black leading-tight line-clamp-2 my-0.5"
+                    title={placement.subjectTitle}
+                  >
                     {placement.subjectTitle}
-                  </span>
-                  <span className="text-[8px] text-ink-muted font-mono truncate max-w-[120px] block leading-tight">
-                    {placement.facultyName}{placement.room && placement.room.trim() && placement.room !== 'LH-201' && !placement.room.toLowerCase().includes('provisional') ? ` • ${placement.room}` : ''}
-                  </span>
+                  </div>
+
+                  <div className={`w-full flex items-center text-[9px] text-neutral-700 font-mono pt-0.5 border-t border-neutral-200 mt-0.5 ${isMultiPeriod ? 'justify-center gap-1.5 flex-wrap' : 'justify-between'}`}>
+                    <span
+                      className={`truncate font-semibold text-black ${isMultiPeriod ? 'max-w-[160px]' : 'max-w-[85px]'}`}
+                      title={placement.facultyName}
+                    >
+                      {placement.facultyName}
+                    </span>
+                    {placement.room && placement.room.trim() && placement.room !== 'LH-201' && !placement.room.toLowerCase().includes('provisional') && (
+                      <span className={`text-[8px] px-1 py-0.2 rounded bg-neutral-100 text-neutral-600 ml-0.5 truncate ${isMultiPeriod ? 'max-w-[120px]' : 'max-w-[65px]'}`}>
+                        {placement.room}
+                      </span>
+                    )}
+                  </div>
+
+                  {isClashingPlacement(placement.id) && (
+                    <div className="absolute top-1 right-1 px-1.5 py-0.2 rounded bg-rose-600 text-white font-mono text-[8px] font-bold flex items-center gap-0.5 shadow-sm">
+                      <span>⚠️ Clash</span>
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -1417,12 +1644,22 @@ export const DeptTimetableEditor: React.FC = () => {
         onDragOver={(e) => handleDragOver(e, cellId)}
         onDragLeave={handleDragLeave}
         onDrop={(e) => handleDrop(e, day, period)}
-        className={`p-1 border border-black text-center align-middle transition-colors h-[54px] ${
-          isDragTarget ? 'bg-primary/10 border-primary' : 'bg-white hover:bg-canvas-muted/10'
+        className={`p-1 border border-black align-middle text-center bg-white transition-all h-[58px] ${
+          isDragTarget && !isPublished ? 'bg-pink-50' : 'bg-white'
         }`}
       >
-        <div className="h-full min-h-[44px] flex items-center justify-center text-[10px] text-ink-light/50">
-          —
+        <div
+          className={`w-full h-full min-h-[50px] rounded border border-dashed flex flex-col items-center justify-center text-[10px] p-0.5 ${
+            isDragTarget && !isPublished
+              ? 'border-[#993366] bg-[#EFCDDE]/30 text-[#4A1525]'
+              : 'border-neutral-300 text-neutral-400'
+          }`}
+        >
+          {isDragTarget && !isPublished ? (
+            <span className="font-semibold text-[#4A1525] text-[9px]">Drop to Assign</span>
+          ) : (
+            <span className="opacity-40 font-mono text-xs">—</span>
+          )}
         </div>
       </td>
     );

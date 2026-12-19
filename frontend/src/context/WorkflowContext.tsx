@@ -10,6 +10,7 @@ import {
   buildDeptTimetableId,
   evaluateSyncOutcome,
   resolveCoordinatorDepartment,
+  mergeConsecutiveLabPlacements,
 } from '../utils/syncIntegrity';
 import {
   isPhysicsCycleSubject,
@@ -1015,6 +1016,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             batch: s.batch ?? null,
             is_practical: Boolean(s.is_practical),
             is_lab: Boolean(s.is_lab),
+            practicalSessionId: s.practical_session_id ?? undefined,
           } as any;
         };
 
@@ -1070,6 +1072,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             batch: s.batch ?? null,
             is_practical: Boolean(s.is_practical),
             is_lab: Boolean(s.is_lab),
+            practicalSessionId: s.practical_session_id ?? undefined,
           } as any;
         };
 
@@ -1124,7 +1127,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 isDraft: t.status !== 'FINALIZED' && t.status !== 'PUBLISHED',
                 isPublished: t.status === 'PUBLISHED',
                 lastSaved: t.updated_at || new Date().toISOString(),
-                placements: ttSlots.map(mapSlotToDeptPlacement),
+                placements: mergeConsecutiveLabPlacements(ttSlots.map(mapSlotToDeptPlacement)),
               };
             }
           }
@@ -1150,7 +1153,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
                 section: sec,
                 status: isFinal ? (t.status as any) : 'DRAFT',
                 isFinalized: isFinal,
-                placements: ttSlots.map(mapSlotToCyclePlacement),
+                placements: mergeConsecutiveLabPlacements(ttSlots.map(mapSlotToCyclePlacement)),
               };
             }
           }

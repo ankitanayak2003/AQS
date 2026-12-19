@@ -105,9 +105,16 @@ class ScheduleValidationEngine:
             fac_name = fac.name if fac else slot.faculty_id
 
             f_dur = getattr(slot, "duration_slots", 1) or 1
-            # In the 7-period institutional grid (lunch_period == 5), Lunch Break sits between Period 4 and Period 5;
-            # Period 5 is a valid teaching period, while multi-period sessions cannot span across 4 -> 5.
+            # In the 7-period institutional grid (lunch_period == 5), Tea Break sits between Period 2 and Period 3,
+            # and Lunch Break sits between Period 4 and Period 5. Neither break may be crossed by multi-period sessions.
             if lunch_period == 5:
+                if f_dur > 1 and slot.slot_number <= 2 and (slot.slot_number + f_dur - 1) >= 3:
+                    clashes.append({
+                        "type": "TEA_BREAK_VIOLATION",
+                        "severity": "ERROR",
+                        "slot_id": slot.id,
+                        "message": f"Multi-period session for '{sub_title}' crosses institutional tea break between Period 2 and Period 3.",
+                    })
                 if f_dur > 1 and slot.slot_number <= 4 and (slot.slot_number + f_dur - 1) >= 5:
                     clashes.append({
                         "type": "LUNCH_PERIOD_VIOLATION",

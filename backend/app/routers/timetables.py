@@ -593,6 +593,24 @@ async def generate_timetable(
             ),
         ),
     ])
+    if request.department_id is not None and request.semester >= 3 and not request.subject_ids:
+        p1_specs.extend([
+            (
+                cache_manager.key_sched(db_scope, "subjects", epochs["subjects"], f"dept:{request.department_id}:sem{request.semester}"),
+                "dept_subs", settings.CACHE_TTL_SUBJECTS,
+                lambda: subject_repository.list_all_paginated(
+                    filters={"department_id": request.department_id, "semester": request.semester}
+                ),
+            ),
+            (
+                cache_manager.key_sched(db_scope, "subjects", epochs["subjects"], f"svc_dept_subs:sem{request.semester}"),
+                "svc_dept_subs", settings.CACHE_TTL_SUBJECTS,
+                lambda: subject_repository.list_all_paginated(
+                    filters={"semester": request.semester},
+                    in_filter=("department_id", ["dept_math", "dept_humanities"]),
+                ),
+            ),
+        ])
 
     p1_results = await _cached_batch_fetch(p1_specs)
     p1_by_name = {spec[1]: val for spec, val in zip(p1_specs, p1_results)}
@@ -674,9 +692,13 @@ async def generate_timetable(
         settings.CACHE_TTL_SUBJECTS,
         subject_repository,
     )
+    dept_curriculum_subs = (p1_by_name.get("dept_subs") or []) + (p1_by_name.get("svc_dept_subs") or [])
     subject_cache: Dict[str, Dict[str, Any]] = {
         sid: sdoc for sid, sdoc in zip(candidate_sub_ids, fetched_subjects) if sdoc
     }
+    for sdoc in dept_curriculum_subs:
+        if sdoc and sdoc.get("id") and sdoc["id"] not in subject_cache:
+            subject_cache[sdoc["id"]] = sdoc
 
     # Match section allotments and distinguish subject-owning dept vs receiving dept
     allotments = []
@@ -773,9 +795,18 @@ async def generate_timetable(
 
     subject_models = []
     seen_sub_ids = set()
-    ordered_sub_ids = request.subject_ids if request.subject_ids else [
-        a["subject_id"] for a in allotments if a.get("subject_id")
-    ]
+    if request.subject_ids:
+        ordered_sub_ids = request.subject_ids
+    elif request.department_id is not None and request.semester >= 3:
+        ordered_sub_ids = [
+            a["subject_id"] for a in allotments if a.get("subject_id")
+        ] + [
+            s["id"] for s in dept_curriculum_subs if s.get("id")
+        ]
+    else:
+        ordered_sub_ids = [
+            a["subject_id"] for a in allotments if a.get("subject_id")
+        ]
     for s_id in ordered_sub_ids:
         if s_id not in seen_sub_ids:
             s_data = subject_cache.get(s_id)
@@ -862,6 +893,12 @@ async def generate_timetable(
             fac_depts.add(s.department_id)
     if request.department_id is None or any(d in BASIC_SCIENCE_DEPT_IDS for d in fac_depts):
         fac_depts.update({"dept_physics", "dept_chemistry", "dept_math", "dept_humanities", "dept_basic_science"})
+
+    from app.routers.allotments import _is_cross_dept_eligible_subject
+    has_cross_dept_subject = bool(
+        request.department_id
+        and any(_is_cross_dept_eligible_subject(s.model_dump()) for s in subject_models)
+    )
 
     normalized_common_events = normalize_common_events_from_sources(raw_common_events, raw_inst_assignments)
 
@@ -964,6 +1001,18 @@ async def generate_timetable(
             for faculty in cached_faculty.get(key) or []:
                 if faculty.get("id"):
                     raw_fac_by_id[faculty["id"]] = faculty
+
+    if has_cross_dept_subject:
+        all_fac_key = cache_manager.key_sched(db_scope, "faculty", epochs["faculty"], "all:active")
+        cached_all_fac = await cache_manager.get(all_fac_key) if use_redis else None
+        if cached_all_fac is None:
+            cached_all_fac = await faculty_repository.list_all_paginated(filters={"is_active": True})
+            firestore_reads += 1
+            if use_redis:
+                await cache_manager.set(all_fac_key, cached_all_fac, ttl_seconds=settings.CACHE_TTL_FACULTY)
+        for faculty in cached_all_fac or []:
+            if faculty.get("id") and faculty["id"] not in raw_fac_by_id:
+                raw_fac_by_id[faculty["id"]] = faculty
 
     # Ensure explicitly allotted / preferred / common-event faculty not in scoped depts are still fetched
     explicit_fac_ids: Set[str] = set()

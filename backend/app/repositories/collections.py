@@ -728,6 +728,12 @@ class TimetableRepository(BaseFirestoreRepository):
             p_day = str(p.get("day") or "Monday").strip().upper()
             p_period = int(p.get("start_period") or p.get("period") or 1)
             p_dur = max(1, int(p.get("duration") or p.get("duration_slots") or 1))
+            if p_period < 1 or (p_period + p_dur - 1) > 7 or (
+                p_dur > 1 and ((p_period <= 2 and (p_period + p_dur - 1) >= 3) or (p_period <= 4 and (p_period + p_dur - 1) >= 5))
+            ):
+                raise RelationshipValidationError(
+                    "Cannot place this session: Tea break and lunch break are protected institutional periods."
+                )
             p_sub = str(p.get("subject_code") or p.get("subject_id") or p.get("subject_name") or "Subject")
             p_facs = [
                 str(fid).strip()

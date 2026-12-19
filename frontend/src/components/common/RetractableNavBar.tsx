@@ -145,7 +145,7 @@ export const RetractableNavBar: React.FC<RetractableNavBarProps> = ({
       {/* Outer hover wrapper covering the active docking area */}
       <div
         ref={wrapperRef}
-        className="pointer-events-auto relative flex flex-col items-center max-w-[94vw] sm:max-w-4xl"
+        className="pointer-events-auto relative flex flex-col items-center max-w-[96vw] lg:max-w-6xl xl:max-w-7xl"
         onMouseEnter={handleMouseEnter}
         onMouseLeave={handleMouseLeave}
       >
@@ -158,9 +158,9 @@ export const RetractableNavBar: React.FC<RetractableNavBarProps> = ({
           }`}
         >
           {/* Main Navigation Bar Content */}
-          <div className="px-4 py-2 sm:px-6 sm:py-2.5 flex items-center gap-1.5 sm:gap-2.5 flex-wrap justify-center">
+          <div className="px-3 py-2 sm:px-5 sm:py-2.5 flex items-center gap-1 sm:gap-1.5 flex-wrap md:flex-nowrap justify-center">
             {/* Primary Navigation Links */}
-            <nav className="flex items-center gap-1 sm:gap-2 flex-wrap justify-center">
+            <nav className="flex items-center gap-1 sm:gap-1.5 flex-wrap md:flex-nowrap justify-center">
               {navItems.map((item) => {
                 const isActive = item.id === activeTab;
                 return (
@@ -168,7 +168,7 @@ export const RetractableNavBar: React.FC<RetractableNavBarProps> = ({
                     key={item.id}
                     type="button"
                     onClick={() => handleTabClick(item.id)}
-                    className={`px-3 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition-all duration-150 ${
+                    className={`px-2.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition-all duration-150 whitespace-nowrap ${
                       isActive
                         ? 'bg-white/20 text-white font-semibold shadow-inner'
                         : 'text-white/80 hover:text-white hover:bg-white/10'
@@ -182,12 +182,12 @@ export const RetractableNavBar: React.FC<RetractableNavBarProps> = ({
 
             {/* If Final Timetable is paired with Sign Out, render them in a single horizontal group */}
             {finalItem ? (
-              <div className="flex items-center gap-1.5 sm:gap-2 flex-nowrap flex-shrink-0">
+              <div className="flex items-center gap-1 sm:gap-1.5 flex-nowrap flex-shrink-0">
                 <button
                   key={finalItem.id}
                   type="button"
                   onClick={() => handleTabClick(finalItem.id)}
-                  className={`px-3 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition-all duration-150 ${
+                  className={`px-2.5 py-1.5 text-xs sm:text-sm font-medium rounded-lg transition-all duration-150 whitespace-nowrap ${
                     activeTab === finalItem.id
                       ? 'bg-white/20 text-white font-semibold shadow-inner'
                       : 'text-white/80 hover:text-white hover:bg-white/10'

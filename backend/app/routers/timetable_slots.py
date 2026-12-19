@@ -209,6 +209,13 @@ async def create_timetable_slot(
     day_str = payload.day.value if hasattr(payload.day, "value") else str(payload.day)
     period_val = getattr(payload, "slot_number", None) or getattr(payload, "period", 1)
     dur_val = getattr(payload, "duration_slots", None) or getattr(payload, "duration", 1)
+    if int(period_val) < 1 or (int(period_val) + int(dur_val) - 1) > 7 or (
+        int(dur_val) > 1 and ((int(period_val) <= 2 and (int(period_val) + int(dur_val) - 1) >= 3) or (int(period_val) <= 4 and (int(period_val) + int(dur_val) - 1) >= 5))
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Cannot place this session: Tea break and lunch break are protected institutional periods.",
+        )
     await validate_section_slot_uniqueness(
         timetable_id=payload.timetable_id,
         day=day_str,
@@ -387,6 +394,13 @@ async def update_timetable_slot(
     duration_val = getattr(payload, "duration_slots", None) or getattr(payload, "duration", None)
     if duration_val is None:
         duration_val = existing.get("duration_slots") or existing.get("duration", 1)
+    if int(period_val) < 1 or (int(period_val) + int(duration_val) - 1) > 7 or (
+        int(duration_val) > 1 and ((int(period_val) <= 2 and (int(period_val) + int(duration_val) - 1) >= 3) or (int(period_val) <= 4 and (int(period_val) + int(duration_val) - 1) >= 5))
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Cannot place this session: Tea break and lunch break are protected institutional periods.",
+        )
     target_batch = payload.batch if getattr(payload, "batch", None) is not None else existing.get("batch")
     await validate_section_slot_uniqueness(
         timetable_id=existing["timetable_id"],

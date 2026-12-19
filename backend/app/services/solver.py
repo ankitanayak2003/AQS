@@ -161,13 +161,22 @@ class TimetableSolverEngine:
         candidates: Set[str] = set()
         rejected: List[Dict[str, Any]] = []
         sub_dept = getattr(subject, "department_id", None)
-        sub_code = str(getattr(subject, "code", None) or getattr(subject, "course_code", "") or "").lower()
-        sub_name = str(getattr(subject, "course_name", None) or getattr(subject, "title", "") or "").lower()
+        sub_code = str(getattr(subject, "code", None) or getattr(subject, "course_code", "") or "").strip().lower()
+        sub_name = str(getattr(subject, "course_name", None) or getattr(subject, "title", "") or "").strip().lower()
+        sub_event_cat = str(getattr(subject, "event_category", None) or "").strip().upper()
+        sub_course_type = str(getattr(subject, "course_type", None) or "").strip().upper()
 
+        is_cross_dept_special = (
+            subject_role == "PLACEMENT"
+            or bool(getattr(subject, "is_open_elective", False) or getattr(subject, "is_placement", False))
+            or sub_event_cat in ("PLACEMENT", "OPEN_ELECTIVE")
+            or sub_course_type in ("OEC", "POEC", "OE", "OPEN_ELECTIVE", "PLACEMENT")
+            or (not sub_code and sub_name == "placement")
+        )
         is_service_or_bs = (
             sub_dept in BASIC_SCIENCE_DEPT_IDS
             or request_department_id is None
-            or subject_role in ("NSS", "PLACEMENT")
+            or subject_role == "NSS"
         )
 
         # Normalize specialization tokens for soft ranking boost
@@ -214,6 +223,8 @@ class TimetableSolverEngine:
             p_dept = getattr(prof, "department_id", None)
             in_scope = False
             if f_id in allotted_fac_ids:
+                in_scope = True
+            elif is_cross_dept_special:
                 in_scope = True
             elif (f_id, subject.id) in faculty_subject_rank:
                 if (
@@ -797,7 +808,9 @@ class TimetableSolverEngine:
                     if dur > 1:
                         between_4_5_lunch = (len(periods) == 7 and lunch_period == 5)
                         if between_4_5_lunch:
-                            if any((p + step) not in periods for step in range(dur)) or (p <= 4 and (p + dur - 1) >= 5):
+                            crosses_tea = (p <= 2 and (p + dur - 1) >= 3)
+                            crosses_lunch = (p <= 4 and (p + dur - 1) >= 5)
+                            if any((p + step) not in periods for step in range(dur)) or crosses_tea or crosses_lunch:
                                 continue
                         elif any((p + step) not in periods or (p + step) == lunch_period for step in range(dur)):
                             continue
@@ -1278,10 +1291,12 @@ class TimetableSolverEngine:
                             f"Manually fixed slot for '{l_sub_id}' on SATURDAY Period {occ_p} violates the Saturday afternoon restriction."
                         )
                     if (not has_between_4_5_lunch and occ_p == lunch_period) or (
-                        has_between_4_5_lunch and l_dur > 1 and l_p <= 4 and (l_p + l_dur - 1) >= 5
+                        has_between_4_5_lunch
+                        and l_dur > 1
+                        and ((l_p <= 2 and (l_p + l_dur - 1) >= 3) or (l_p <= 4 and (l_p + l_dur - 1) >= 5))
                     ):
                         fixed_slot_conflicts.append(
-                            f"Manually fixed slot for '{l_sub_id}' on {l_day} Period {occ_p} overlaps lunch break."
+                            f"Manually fixed slot for '{l_sub_id}' on {l_day} Period {occ_p} overlaps institutional break."
                         )
                     existing_b = seen_fixed_windows.setdefault((l_day, occ_p), set())
                     if "WHOLE_SECTION" in existing_b or (l_batch_key == "WHOLE_SECTION" and existing_b) or l_batch_key in existing_b:
