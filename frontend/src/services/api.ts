@@ -7,7 +7,7 @@
 export function resolveApiBaseUrl(envUrl?: string): string {
   const configured = (envUrl ?? import.meta.env?.VITE_API_BASE_URL ?? '').trim();
   if (!configured) {
-    return 'http://127.0.0.1:8001/api/v1';
+    return typeof window !== 'undefined' ? '/api/v1' : 'http://127.0.0.1:8001/api/v1';
   }
   const clean = configured.replace(/\/+$/, '');
   return clean.endsWith('/api/v1') ? clean : `${clean}/api/v1`;
