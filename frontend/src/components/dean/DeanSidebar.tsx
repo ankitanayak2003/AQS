@@ -1,8 +1,7 @@
 import React from 'react';
 import {
-  Layers,
-  Calendar,
-  FileText,
+  Building,
+  ClipboardCheck,
   LogOut,
   X,
   ShieldCheck,
@@ -11,20 +10,7 @@ import {
 } from 'lucide-react';
 import smvitmLogo from '../../assets/smvitm_logo.webp';
 
-export type DeanTab =
-  | 'subject-allocation'
-  | 'timetable-editor'
-  | 'final-timetables'
-  | 'overview'
-  | 'institutional'
-  | 'fixed-slots'
-  | 'faculty'
-  | 'activities'
-  | 'preview'
-  | 'lock-reopen'
-  | 'versions'
-  | 'notifications'
-  | 'profile';
+export type DeanTab = 'classrooms-labs' | 'final-verification';
 
 interface DeanSidebarProps {
   activeTab: DeanTab;
@@ -47,19 +33,14 @@ export const DeanSidebar: React.FC<DeanSidebarProps> = ({
 }) => {
   const navItems = [
     {
-      id: 'subject-allocation' as DeanTab,
-      label: 'Subject & Faculty Allocation',
-      icon: Layers,
+      id: 'classrooms-labs' as DeanTab,
+      label: 'Institutional Classrooms & Laboratories',
+      icon: Building,
     },
     {
-      id: 'timetable-editor' as DeanTab,
-      label: 'Timetable Editor',
-      icon: Calendar,
-    },
-    {
-      id: 'final-timetables' as DeanTab,
-      label: 'Final Timetables',
-      icon: FileText,
+      id: 'final-verification' as DeanTab,
+      label: 'Final Timetable Verification',
+      icon: ClipboardCheck,
     },
   ];
 

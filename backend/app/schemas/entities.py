@@ -453,6 +453,16 @@ class TimetableCreate(BaseModel):
     generation_status: str = "PENDING"
     validation_errors: List[str] = Field(default_factory=list)
     solver_diagnostics: Optional[Dict[str, Any]] = None
+    is_complete: Optional[bool] = None
+    required_session_count: Optional[int] = None
+    scheduled_session_count: Optional[int] = None
+    unscheduled_session_count: Optional[int] = None
+    required_hours: Optional[int] = None
+    scheduled_hours: Optional[int] = None
+    unscheduled_sessions: List[Dict[str, Any]] = Field(default_factory=list)
+    unscheduled_reasons: List[str] = Field(default_factory=list)
+    solver_status: Optional[str] = None
+    generation_diagnostics: Optional[Dict[str, Any]] = None
 
 
 class TimetableUpdate(BaseModel):
@@ -472,11 +482,14 @@ class TimetableDraftPlacement(BaseModel):
     subject_name: Optional[str] = None
     subject_title: Optional[str] = None
     faculty_id: Optional[str] = None
+    co_faculty_ids: List[str] = Field(default_factory=list)
     faculty_name: Optional[str] = None
     room: Optional[str] = None
     room_id: Optional[str] = None
+    lab_id: Optional[str] = None
     is_locked: bool = False
     is_practical: bool = False
+    is_lab: Optional[bool] = None
     batch: Optional[str] = None
     lock_reason: Optional[str] = None
 
@@ -514,6 +527,7 @@ class TimetableDraftSaveResponse(BaseModel):
     slot_count: int
     message: str
     slots: List[Dict[str, Any]] = Field(default_factory=list)
+    workload_warnings: List[str] = Field(default_factory=list)
 
 
 # =====================================================================
@@ -529,6 +543,7 @@ class TimetableSlotCreate(BaseModel):
     end_time: str = Field(pattern=r"^\d{2}:\d{2}$")
     subject_id: str
     faculty_id: str
+    co_faculty_ids: List[str] = Field(default_factory=list)
     room_id: Optional[str] = None
     lab_id: Optional[str] = None
     is_lab: bool = False
@@ -550,6 +565,7 @@ class TimetableSlotUpdate(BaseModel):
     end_time: Optional[str] = Field(default=None, pattern=r"^\d{2}:\d{2}$")
     subject_id: Optional[str] = None
     faculty_id: Optional[str] = None
+    co_faculty_ids: Optional[List[str]] = None
     room_id: Optional[str] = None
     lab_id: Optional[str] = None
     is_lab: Optional[bool] = None
@@ -624,7 +640,7 @@ class FacultyPreferenceSubmit(BaseModel):
 
 
 class HODPreferenceReview(BaseModel):
-    status: PreferenceStatus = PreferenceStatus.HOD_MODIFIED
+    status: PreferenceStatus = PreferenceStatus.APPROVED
     hod_comments: Optional[str] = None
     hod_modified_preferences: Optional[List[RankedPreferenceInput]] = None
 
@@ -632,6 +648,15 @@ class HODPreferenceReview(BaseModel):
 class PreferenceFinalizeRequest(BaseModel):
     finalized_by: Optional[str] = None
     notes: Optional[str] = None
+
+
+class SectionUpdate(BaseModel):
+    cycle: Optional[str] = None
+    stream: Optional[str] = None
+    student_year: Optional[str] = None
+    student_count: Optional[int] = Field(default=None, ge=1)
+    batch_count: Optional[int] = Field(default=None, ge=1)
+    fixed_classroom_id: Optional[str] = None
 
 
 # =====================================================================
@@ -680,6 +705,9 @@ class TimetableGenerationRequest(BaseModel):
     lunch_period: int = Field(default=5, ge=4, le=6)
     max_solve_time_seconds: int = Field(default=15, ge=5, le=60)
     subject_ids: Optional[List[str]] = Field(default=None, description="Optional explicit list of subject IDs allocated to this class")
+    cycle: Optional[str] = Field(default=None, description="Optional cycle metadata for First Year sections")
+    stream: Optional[str] = Field(default=None, description="Optional stream metadata e.g. CSE, EEE, ME")
+    dry_run: bool = Field(default=False, description="When true, executes solver & validation strictly in-memory with zero Firestore writes")
 
 
 class TimetableGenerationResponse(BaseModel):
@@ -687,6 +715,16 @@ class TimetableGenerationResponse(BaseModel):
     timetable_id: str
     slots_generated: int
     slots: List[Dict[str, Any]]
+    is_complete: bool = False
+    required_session_count: int = 0
+    scheduled_session_count: int = 0
+    unscheduled_session_count: int = 0
+    required_hours: int = 0
+    scheduled_hours: int = 0
+    unscheduled_sessions: List[Dict[str, Any]] = Field(default_factory=list)
+    unscheduled_reasons: List[str] = Field(default_factory=list)
+    solver_status: Optional[str] = None
+    generation_diagnostics: Dict[str, Any] = Field(default_factory=dict)
     diagnostics: Optional[Dict[str, Any]] = None
     validation_messages: List[str] = Field(default_factory=list)
 
@@ -819,6 +857,21 @@ class SoftConstraintCreate(BaseModel):
     parameters: Dict[str, Any] = Field(default_factory=dict)
     source: str = "manual"
 
+    @field_validator("rule_type")
+    def validate_rule_type(cls, v: str) -> str:
+        from app.services.constraint_catalogue import SUPPORTED_SOFT_CONSTRAINTS
+        normalized = str(v or "").strip().upper()
+        if normalized not in SUPPORTED_SOFT_CONSTRAINTS:
+            raise ValueError(f"Unsupported soft constraint rule_type '{v}'.")
+        return normalized
+
+    @field_validator("scope_type")
+    def validate_scope_type(cls, v: str) -> str:
+        normalized = str(v or "").strip().upper()
+        if normalized not in {"INSTITUTION", "BASIC_SCIENCE", "DEPARTMENT"}:
+            raise ValueError(f"Unsupported constraint scope_type '{v}'. Must be INSTITUTION, BASIC_SCIENCE, or DEPARTMENT.")
+        return normalized
+
     @field_validator("weight")
     def validate_weight(cls, v: float) -> float:
         if v is not None:
@@ -839,6 +892,15 @@ class SoftConstraintUpdate(BaseModel):
     scope_type: Optional[str] = None
     scope_id: Optional[str] = None
     parameters: Optional[Dict[str, Any]] = None
+
+    @field_validator("scope_type")
+    def validate_scope_type(cls, v: Optional[str]) -> Optional[str]:
+        if v is None:
+            return v
+        normalized = str(v).strip().upper()
+        if normalized not in {"INSTITUTION", "BASIC_SCIENCE", "DEPARTMENT"}:
+            raise ValueError(f"Unsupported constraint scope_type '{v}'. Must be INSTITUTION, BASIC_SCIENCE, or DEPARTMENT.")
+        return normalized
 
     @field_validator("weight")
     def validate_weight(cls, v: Optional[float]) -> Optional[float]:
@@ -877,6 +939,8 @@ class ConstraintPreviewResponse(BaseModel):
     requires_clarification: bool = False
     is_supported: bool = True
     rejection_reason: Optional[str] = None
+    additional_constraints: List[Dict[str, Any]] = Field(default_factory=list)
+    rejected_constraints: List[Dict[str, Any]] = Field(default_factory=list)
 
 
 class ConstraintApplyRequest(BaseModel):
@@ -913,4 +977,56 @@ class InstitutionalDutyUpdate(BaseModel):
     blocked_periods: Optional[List[Dict[str, Any]]] = None
     is_active: Optional[bool] = None
     notes: Optional[str] = None
+
+
+class CommonEventCreate(BaseModel):
+    id: Optional[str] = None
+    academic_year: str = Field(default="2026-2027", pattern=r"^\d{4}-\d{4}$")
+    semester_type: SemesterType = SemesterType.ODD
+    semesters: List[int] = Field(default_factory=list)
+    department_ids: List[str] = Field(default_factory=list)
+    sections: List[str] = Field(default_factory=list)
+    event_type: str = Field(default="NSS", description="NSS, PLACEMENT, COMMON_ACTIVITY")
+    subject_id: Optional[str] = None
+    subject_code: Optional[str] = None
+    subject_name: str
+    day: DayOfWeek
+    start_period: int = Field(ge=1, le=7)
+    duration_periods: int = Field(default=2, ge=1, le=4)
+    faculty_id: Optional[str] = None
+    co_faculty_ids: List[str] = Field(default_factory=list)
+    faculty_name: Optional[str] = None
+    co_faculty_ids: List[str] = Field(default_factory=list)
+    room_id: Optional[str] = None
+    room_name: Optional[str] = None
+    is_active: bool = True
+
+
+class CommonEventCoordinateRequest(BaseModel):
+    academic_year: str = Field(default="2026-2027", pattern=r"^\d{4}-\d{4}$")
+    semester_type: SemesterType = SemesterType.ODD
+    semesters: List[int] = Field(default_factory=lambda: [3, 4])
+    department_ids: List[str] = Field(default_factory=list)
+    sections: List[str] = Field(default_factory=list)
+    event_type: str = Field(default="NSS")
+    subject_id: Optional[str] = "sub_25hunc391"
+    subject_code: Optional[str] = "25HUNC391"
+    subject_name: str = "National Service Scheme"
+    duration_periods: int = Field(default=2, ge=1, le=4)
+    faculty_id: Optional[str] = None
+    co_faculty_ids: List[str] = Field(default_factory=list)
+    room_id: Optional[str] = None
+    lunch_period: int = Field(default=5, ge=4, le=6)
+    periods_per_day: int = Field(default=7, ge=5, le=8)
+    dry_run: bool = False
+
+
+class CommonEventRelocateRequest(BaseModel):
+    target_day: DayOfWeek
+    target_start_period: int = Field(ge=1, le=7)
+    academic_year: Optional[str] = Field(default=None, pattern=r"^\d{4}-\d{4}$")
+    periods_per_day: int = Field(default=7, ge=5, le=8)
+    lunch_period: int = Field(default=5, ge=4, le=6)
+    expected_versions: Optional[Dict[str, int]] = None
+    dry_run: bool = False
 

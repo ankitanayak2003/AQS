@@ -1,16 +1,16 @@
 """Faculty-Subject teaching allotment router with department scoping."""
 
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 from fastapi import APIRouter, Depends, Query, status, HTTPException
 from app.models.entities import Allotment
 from app.schemas.entities import AllotmentCreate, AllotmentUpdate
-from app.repositories import allotment_repository, subject_repository
+from app.repositories import allotment_repository, faculty_repository, subject_repository
 from app.core.config import settings
 from app.core.cache import cache_manager
 from app.core.dependencies import (
     require_coordinator_or_admin,
     require_faculty_or_above,
-    require_dean_or_admin,
+    require_admin_only,
     check_department_access,
     BASIC_SCIENCE_DEPARTMENTS,
     is_basic_science_subject_doc,
@@ -59,11 +59,114 @@ async def _validate_allotment_scope_access(
             return None
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Dean, Admin, or Basic Science Coordinator (for Math/Physics/Chemistry) can manage First Year allocations.",
+            detail="Only Institutional Admin or Basic Science Coordinator (for Math/Physics/Chemistry) can manage First Year allocations.",
         )
 
     check_department_access(auth_ctx, effective_dept)
     return effective_dept
+
+
+def _is_cross_dept_eligible_subject(sub_doc: Dict[str, Any]) -> bool:
+    """
+    Identifies Placement and Open Elective subjects from authoritative Firestore metadata/codes.
+    Ordinary theory and laboratory subjects return False and require own-department faculty.
+    """
+    event_cat = str(sub_doc.get("event_category") or "").strip().upper()
+    course_type = str(sub_doc.get("course_type") or "").strip().upper()
+    code_u = str(sub_doc.get("code") or sub_doc.get("subject_code") or "").strip().upper()
+    name_l = str(sub_doc.get("course_name") or sub_doc.get("title") or "").strip().lower()
+
+    if bool(sub_doc.get("is_open_elective") or sub_doc.get("is_placement")):
+        return True
+    if event_cat in ("PLACEMENT", "OPEN_ELECTIVE"):
+        return True
+    if course_type in ("OEC", "POEC", "OE", "OPEN_ELECTIVE", "PLACEMENT"):
+        return True
+    if not code_u and name_l == "placement":
+        return True
+    return False
+
+
+async def _validate_allotment_faculty_eligibility(
+    auth_ctx: AuthContext,
+    effective_dept: Optional[str],
+    subject_id: Optional[str],
+    faculty_id: Optional[str],
+    co_faculty_ids: Optional[List[str]] = None,
+) -> None:
+    """
+    Enforces faculty department eligibility for Department Coordinator allotments:
+    - Ordinary theory and laboratory subjects: lead and co-faculty must belong to effective_dept.
+    - Placement and Open Elective subjects: eligible faculty from any department may be selected.
+    - Rejects missing/unresolved department IDs for Department Coordinators (fail-closed) and placeholder faculty IDs.
+    """
+    clean_dept = str(effective_dept or "").strip() or None
+    if clean_dept is None:
+        if auth_ctx.is_admin or auth_ctx.is_basic_science_coordinator:
+            return
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Department access violation: Coordinator's authorized department could not be resolved.",
+        )
+
+    if not auth_ctx.is_admin and not auth_ctx.is_basic_science_coordinator:
+        auth_dept = str(auth_ctx.department_id or "").strip() or None
+        if not auth_dept or clean_dept != auth_dept:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Department access violation: Coordinator's authorized department is missing or mismatched.",
+            )
+
+    clean_lead = str(faculty_id or "").strip()
+    if not clean_lead or clean_lead in ("fac_unassigned", "Unassigned"):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="A valid faculty member must be explicitly selected (unassigned/placeholder IDs are not allowed).",
+        )
+
+    if not subject_id:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="subject_id is required to validate faculty eligibility.",
+        )
+
+    sub_doc = await subject_repository.get_by_id(subject_id)
+    if not sub_doc:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Subject '{subject_id}' was not found.",
+        )
+
+    allow_cross_dept = _is_cross_dept_eligible_subject(sub_doc)
+    team_ids = [clean_lead]
+    for cf in co_faculty_ids or []:
+        cf_clean = str(cf or "").strip()
+        if cf_clean:
+            if cf_clean in ("fac_unassigned", "Unassigned"):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail="Co-faculty cannot use placeholder IDs.",
+                )
+            if cf_clean not in team_ids:
+                team_ids.append(cf_clean)
+
+    for fid in team_ids:
+        fac_doc = await faculty_repository.get_by_id(fid)
+        if not fac_doc:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Faculty '{fid}' was not found.",
+            )
+        if not allow_cross_dept and fac_doc.get("department_id") != clean_dept:
+            sub_label = sub_doc.get("code") or sub_doc.get("course_name") or subject_id
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=(
+                    f"Faculty '{fac_doc.get('name') or fid}' belongs to department '{fac_doc.get('department_id')}' "
+                    f"and cannot be allotted to ordinary subject '{sub_label}' in '{clean_dept}'. "
+                    "Cross-department faculty are only permitted for Placement and Open Elective subjects."
+                ),
+            )
 
 
 @router.post("/", response_model=Allotment, status_code=status.HTTP_201_CREATED)
@@ -79,15 +182,17 @@ async def create_allotment(
     effective_dept = await _validate_allotment_scope_access(
         auth_ctx, payload.department_id, payload.semester, payload.subject_id
     )
-    if payload.is_locked and not auth_ctx.is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Dean or Institutional Admin can create locked allotments.",
-        )
+    await _validate_allotment_faculty_eligibility(
+        auth_ctx,
+        effective_dept,
+        payload.subject_id,
+        payload.faculty_id,
+        getattr(payload, "co_faculty_ids", None),
+    )
     dump_data = payload.model_dump()
     dump_data["department_id"] = effective_dept
-    if payload.is_locked:
-        dump_data["locked_by"] = auth_ctx.uid
+    dump_data["is_locked"] = False
+    dump_data["locked_by"] = None
     created = await allotment_repository.create(payload.id, dump_data)
     await cache_manager.invalidate_allotments(department_id=effective_dept)
     realtime_broadcaster.broadcast("ALLOTMENT_UPDATED", created["id"], {"department_id": effective_dept})
@@ -106,16 +211,18 @@ async def upsert_allotment(
     effective_dept = await _validate_allotment_scope_access(
         auth_ctx, payload.department_id, payload.semester, payload.subject_id
     )
-    if payload.is_locked and not auth_ctx.is_admin:
-        raise HTTPException(
-            status_code=status.HTTP_403_FORBIDDEN,
-            detail="Only Dean or Institutional Admin can lock allotments.",
-        )
+    await _validate_allotment_faculty_eligibility(
+        auth_ctx,
+        effective_dept,
+        payload.subject_id,
+        payload.faculty_id,
+        getattr(payload, "co_faculty_ids", None),
+    )
     dump_data = payload.model_dump()
     dump_data["department_id"] = effective_dept
-    if payload.is_locked:
-        dump_data["locked_by"] = auth_ctx.uid
-    saved = await allotment_repository.upsert_for_scope(dump_data, override_lock=auth_ctx.is_admin)
+    dump_data["is_locked"] = False
+    dump_data["locked_by"] = None
+    saved = await allotment_repository.upsert_for_scope(dump_data, override_lock=True)
     await cache_manager.invalidate_allotments(department_id=effective_dept)
     realtime_broadcaster.broadcast("ALLOTMENT_UPDATED", saved["id"], {"department_id": effective_dept})
     return saved
@@ -130,7 +237,6 @@ async def list_allotments(
     faculty_id: Optional[str] = None,
     subject_id: Optional[str] = None,
     section: Optional[str] = None,
-    is_locked: Optional[bool] = None,
     limit: int = Query(default=1000, ge=1, le=2000),
     offset: int = Query(default=0, ge=0),
     auth_ctx: AuthContext = Depends(require_faculty_or_above),
@@ -164,10 +270,26 @@ async def list_allotments(
         filters["subject_id"] = subject_id
     if section:
         filters["section"] = section
-    if is_locked is not None:
-        filters["is_locked"] = is_locked
 
-    cache_key = None
+    async def _fetch():
+        res = await allotment_repository.list_all(filters=filters, limit=limit, offset=offset)
+        if auth_ctx.is_basic_science_coordinator and not department_id:
+            filtered = []
+            subject_cache: dict[str, Optional[dict]] = {}
+            for a in res:
+                dept = a.get("department_id")
+                if dept is not None and str(dept).strip().lower() in BASIC_SCIENCE_DEPARTMENTS:
+                    filtered.append(a)
+                elif dept is None:
+                    sid = a.get("subject_id")
+                    if sid:
+                        if sid not in subject_cache:
+                            subject_cache[sid] = await subject_repository.get_by_id(sid)
+                        if is_basic_science_subject_doc(subject_cache[sid]):
+                            filtered.append(a)
+            res = filtered
+        return res
+
     if offset == 0 and not faculty_id and not subject_id:
         effective_dept = filters.get("department_id")
         cache_key = cache_manager.key_allotments_list(
@@ -177,30 +299,13 @@ async def list_allotments(
             section=section,
             scope_role=auth_ctx.role.value,
         )
-        cached = await cache_manager.get(cache_key)
-        if cached is not None:
-            return cached
+        return await cache_manager.get_or_set(
+            cache_key,
+            _fetch,
+            ttl_seconds=settings.CACHE_TTL_FACULTY,
+        )
 
-    results = await allotment_repository.list_all(filters=filters, limit=limit, offset=offset)
-    if auth_ctx.is_basic_science_coordinator and not department_id:
-        filtered = []
-        subject_cache: dict[str, Optional[dict]] = {}
-        for a in results:
-            dept = a.get("department_id")
-            if dept is not None and str(dept).strip().lower() in BASIC_SCIENCE_DEPARTMENTS:
-                filtered.append(a)
-            elif dept is None:
-                sid = a.get("subject_id")
-                if sid:
-                    if sid not in subject_cache:
-                        subject_cache[sid] = await subject_repository.get_by_id(sid)
-                    if is_basic_science_subject_doc(subject_cache[sid]):
-                        filtered.append(a)
-        results = filtered
-
-    if cache_key and results:
-        await cache_manager.set(cache_key, results, ttl_seconds=settings.CACHE_TTL_FACULTY)
-    return results
+    return await _fetch()
 
 
 @router.get("/{allotment_id}", response_model=Allotment)
@@ -234,15 +339,24 @@ async def update_allotment(
 ):
     """Updates teaching allotment, respecting Dean locks unless caller has Dean/Admin override."""
     existing = await allotment_repository.get_or_raise(allotment_id)
-    await _validate_allotment_scope_access(
+    effective_dept = await _validate_allotment_scope_access(
         auth_ctx,
         existing.get("department_id"),
         existing.get("semester"),
         existing.get("subject_id"),
     )
+    patch_data = payload.model_dump(exclude_unset=True)
+    if "faculty_id" in patch_data or "co_faculty_ids" in patch_data or "subject_id" in patch_data:
+        await _validate_allotment_faculty_eligibility(
+            auth_ctx,
+            effective_dept,
+            patch_data.get("subject_id", existing.get("subject_id")),
+            patch_data.get("faculty_id", existing.get("faculty_id")),
+            patch_data.get("co_faculty_ids", existing.get("co_faculty_ids")),
+        )
     updated = await allotment_repository.update(
         allotment_id,
-        payload.model_dump(exclude_unset=True),
+        patch_data,
         override_lock=auth_ctx.is_admin,
     )
     await cache_manager.invalidate_allotments(department_id=existing.get("department_id"))
@@ -255,7 +369,7 @@ async def delete_allotment(
     allotment_id: str,
     auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
 ):
-    """Deletes an allotment, respecting Dean locks unless caller has Dean/Admin override."""
+    """Deletes an allotment cleanly."""
     existing = await allotment_repository.get_or_raise(allotment_id)
     await _validate_allotment_scope_access(
         auth_ctx,
@@ -263,31 +377,6 @@ async def delete_allotment(
         existing.get("semester"),
         existing.get("subject_id"),
     )
-    await allotment_repository.delete(allotment_id, override_lock=auth_ctx.is_admin)
+    await allotment_repository.delete(allotment_id, override_lock=True)
     await cache_manager.invalidate_allotments(department_id=existing.get("department_id"))
     realtime_broadcaster.broadcast("ALLOTMENT_UPDATED", allotment_id, {"department_id": existing.get("department_id")})
-
-
-@router.post("/{allotment_id}/lock", response_model=Allotment)
-async def lock_allotment(
-    allotment_id: str,
-    reason: Optional[str] = None,
-    auth_ctx: AuthContext = Depends(require_dean_or_admin),
-):
-    """Dean or Admin locks an institutional allotment to prevent coordinator modifications."""
-    res = await allotment_repository.lock_allotment(
-        allotment_id, locked_by=auth_ctx.uid, reason=reason
-    )
-    await cache_manager.invalidate_allotments(department_id=None)
-    return res
-
-
-@router.post("/{allotment_id}/unlock", response_model=Allotment)
-async def unlock_allotment(
-    allotment_id: str,
-    auth_ctx: AuthContext = Depends(require_dean_or_admin),
-):
-    """Dean or Admin unlocks an institutional allotment."""
-    res = await allotment_repository.unlock_allotment(allotment_id)
-    await cache_manager.invalidate_allotments(department_id=None)
-    return res

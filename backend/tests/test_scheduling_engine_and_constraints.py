@@ -29,7 +29,7 @@ from fastapi import HTTPException
 
 from tests.mock_firestore import MockFirestoreClient
 from app.core.firebase import firebase_manager
-from app.core.dependencies import AuthContext
+from app.core.dependencies import AuthContext, require_coordinator_or_admin
 from app.models.entities import (
     UserRole,
     DayOfWeek,
@@ -740,8 +740,9 @@ def test_18_natural_language_parsing_and_hard_constraint_interception():
 # =============================================================================
 
 def test_19_unauthorized_users_rbac_guards():
-    """Verify Student/Faculty cannot modify constraints, coordinator is dept-scoped, Dean has institutional scope."""
+    """Verify Student/Faculty/Dean cannot modify constraints, coordinator is dept-scoped, Principal has institutional scope."""
     coord_cse_auth = make_auth(role=UserRole.DEPARTMENT_COORDINATOR, department_id="dept_cse", uid="coord_cse")
+    principal_auth = make_auth(role=UserRole.PRINCIPAL, uid="principal_1")
     dean_auth = make_auth(role=UserRole.DEAN, uid="dean_1")
 
     payload_inst = SoftConstraintCreate(
@@ -760,9 +761,14 @@ def test_19_unauthorized_users_rbac_guards():
         sync_runner(create_soft_constraint(payload_inst, auth_ctx=coord_cse_auth))
     assert exc_coord.value.status_code == 403
 
-    # Dean creating Institutional constraint -> Allowed (HTTP 201)
-    dean_res = sync_runner(create_soft_constraint(payload_inst, auth_ctx=dean_auth))
-    assert dean_res.scope_type == ConstraintScopeType.INSTITUTION
+    # Dean attempting to modify timetable constraints -> rejected (restricted to Classrooms & Labs)
+    with pytest.raises(HTTPException) as exc_dean:
+        require_coordinator_or_admin(dean_auth)
+    assert exc_dean.value.status_code == 403
+
+    # Principal creating Institutional constraint -> Allowed (HTTP 201)
+    prin_res = sync_runner(create_soft_constraint(payload_inst, auth_ctx=principal_auth))
+    assert prin_res.scope_type == ConstraintScopeType.INSTITUTION
 
     # Coordinator creating Departmental constraint for their own dept -> Allowed (HTTP 201)
     payload_dept = SoftConstraintCreate(

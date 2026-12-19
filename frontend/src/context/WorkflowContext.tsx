@@ -7,10 +7,10 @@ import {
   DraftSaveCoordinator,
   SyncRequestTracker,
   buildCycleTimetableId,
-  buildDeanTimetableId,
   buildDeptTimetableId,
   evaluateSyncOutcome,
   resolveCoordinatorDepartment,
+  mergeConsecutiveLabPlacements,
 } from '../utils/syncIntegrity';
 import {
   isPhysicsCycleSubject,
@@ -43,7 +43,7 @@ import {
   SectionProgressItem,
 } from '../types/workflow';
 
-export type WorkflowStageStatus = 'BLOCKED' | 'DRAFT' | 'LOCKED' | 'FINALIZED' | 'PUBLISHED';
+export type WorkflowStageStatus = 'DRAFT' | 'FINALIZED' | 'PUBLISHED';
 
 export interface InstitutionalAcademicConfig {
   academicYear: string;
@@ -62,19 +62,19 @@ interface WorkflowContextType {
   updateInstitutionalConfig: (updates: Partial<InstitutionalAcademicConfig>) => void;
   updateDepartmentLeadership: (deptId: string, updates: { hod?: string; coordinator?: string }) => void;
 
-  // Dean Institutional Stage
-  deanStatus: 'DRAFT' | 'LOCKED';
+  // Institutional Master Reference Stage
+  deanStatus: 'DRAFT' | 'FINALIZED';
   deanVersion: string;
-  deanLockedTimestamp: string;
-  deanLockedBy: string;
+  deanFinalizedTimestamp: string;
+  deanFinalizedBy: string;
   institutionalSlots: InstitutionalSlot[];
   addInstitutionalSlot: (slot: Omit<InstitutionalSlot, 'id' | 'locked'>) => void;
   updateInstitutionalSlot: (id: string, slot: Partial<InstitutionalSlot>) => void;
   removeInstitutionalSlot: (id: string) => void;
-  lockDeanSchedule: (remarks: string) => void;
+  finalizeInstitutionalSchedule: (remarks: string) => void;
   reopenDeanSchedule: (reason: string) => void;
 
-  // Dean Redesign: Subject & Timetable State
+  // Dean Redesign: Subject & Timetable State (disabled for Dean)
   deanSubjects: DeanSubject[];
   addDeanSubject: (sub: Omit<DeanSubject, 'id'>) => Promise<void>;
   updateDeanSubject: (id: string, sub: Partial<DeanSubject>) => Promise<void>;
@@ -82,16 +82,14 @@ interface WorkflowContextType {
 
   deanTimetables: Record<string, DeanSectionTimetable>;
   saveDeanSectionTimetable: (key: string, data: DeanSectionTimetable) => Promise<void>;
-  lockDeanSectionTimetable: (key: string) => void;
-  unlockDeanSectionTimetable: (key: string) => void;
 
   // Basic Science Stage
   basicScienceStatus: WorkflowStageStatus;
   basicScienceVersion: string;
-  basicScienceLockedTimestamp: string;
+  basicScienceFinalizedTimestamp: string;
   firstYearSections: FirstYearSection[];
   updateFirstYearSection: (id: string, updates: Partial<FirstYearSection>) => void;
-  lockBasicScienceSchedule: (remarks: string) => void;
+  finalizeBasicScienceSchedule: (remarks: string) => void;
   reopenBasicScienceSchedule: (reason: string) => void;
 
   // Basic Science Redesign: Subjects, Soft Constraints, Dynamic Sections & Cycle Timetables
@@ -113,8 +111,8 @@ interface WorkflowContextType {
 
   cycleTimetables: Record<string, CycleSectionTimetable>;
   saveCycleTimetable: (key: string, data: CycleSectionTimetable) => Promise<void>;
-  lockCycleTimetable: (key: string) => void;
-  unlockCycleTimetable: (key: string) => void;
+  finalizeCycleTimetable: (key: string) => void;
+  reopenCycleTimetable: (key: string) => void;
   basicScienceFaculty: DepartmentFaculty[];
   addBasicScienceFaculty: (fac: Omit<DepartmentFaculty, 'id'>) => Promise<void>;
   updateBasicScienceFaculty: (id: string, updates: Partial<DepartmentFaculty>) => Promise<void>;
@@ -144,6 +142,7 @@ interface WorkflowContextType {
 
   // Department Redesign State
   departmentFaculty: DepartmentFaculty[];
+  crossDepartmentFaculty: DepartmentFaculty[];
   addDepartmentFaculty: (fac: Omit<DepartmentFaculty, 'id'>) => void;
   updateDepartmentFaculty: (id: string, updates: Partial<DepartmentFaculty>) => void;
   deleteDepartmentFaculty: (id: string) => void;
@@ -219,11 +218,11 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     isLocked: true,
   });
 
-  // 1. Dean Institutional State
-  const [deanStatus, setDeanStatus] = useState<'DRAFT' | 'LOCKED'>('LOCKED');
+  // 1. Institutional Master Reference State
+  const [deanStatus, setDeanStatus] = useState<'DRAFT' | 'FINALIZED'>('FINALIZED');
   const [deanVersion, setDeanVersion] = useState<string>('v1.0');
-  const [deanLockedTimestamp, setDeanLockedTimestamp] = useState<string>('2026-11-01 10:30 AM');
-  const [deanLockedBy] = useState<string>('Dr. Sudarshan Rao (Dean Academics)');
+  const [deanFinalizedTimestamp, setDeanFinalizedTimestamp] = useState<string>('2026-11-01 10:30 AM');
+  const [deanFinalizedBy] = useState<string>('Dr. Sudarshan Rao (Dean Academics)');
   const [institutionalSlots, setInstitutionalSlots] = useState<InstitutionalSlot[]>([]);
 
   // Dean Redesign State: Page 1 Subjects & Page 2 Timetables
@@ -231,9 +230,9 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [deanTimetables, setDeanTimetables] = useState<Record<string, DeanSectionTimetable>>({});
 
   // 2. Basic Science State
-  const [basicScienceManualStatus, setBasicScienceManualStatus] = useState<'DRAFT' | 'LOCKED'>('LOCKED');
+  const [basicScienceManualStatus, setBasicScienceManualStatus] = useState<WorkflowStageStatus>('FINALIZED');
   const [basicScienceVersion, setBasicScienceVersion] = useState<string>('v1.0');
-  const [basicScienceLockedTimestamp, setBasicScienceLockedTimestamp] = useState<string>('2026-11-02 02:45 PM');
+  const [basicScienceFinalizedTimestamp, setBasicScienceFinalizedTimestamp] = useState<string>('2026-11-02 02:45 PM');
   const [firstYearSections, setFirstYearSections] = useState<FirstYearSection[]>([]);
 
   // Basic Science Redesign State: Page 1 Subjects, Constraints, Dynamic Sections & Page 2/3 Timetables
@@ -244,11 +243,11 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   const [physicsSections, setPhysicsSections] = useState<string[]>(['Section A', 'Section B']);
   const [chemistrySections, setChemistrySections] = useState<string[]>(['Section C', 'Section D']);
   const [cycleTimetables, setCycleTimetables] = useState<Record<string, CycleSectionTimetable>>({});
+  const explicitEmptyKeysRef = useRef<Set<string>>(new Set());
   const [basicScienceFaculty, setBasicScienceFaculty] = useState<DepartmentFaculty[]>([]);
 
-  // Computed status for Basic Science: if Dean is DRAFT, Basic Science is BLOCKED
-  const basicScienceStatus: WorkflowStageStatus =
-    deanStatus === 'DRAFT' ? 'BLOCKED' : basicScienceManualStatus;
+  // Basic Science originates the timetable workflow independently (no Dean gating)
+  const basicScienceStatus: WorkflowStageStatus = basicScienceManualStatus;
 
   // 3. Department State
   const { currentUser, isAuthenticated, isAuthLoading } = useAuth();
@@ -273,6 +272,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   // Department Redesign State
   const [departmentFaculty, setDepartmentFaculty] = useState<DepartmentFaculty[]>([]);
+  const [crossDepartmentFaculty, setCrossDepartmentFaculty] = useState<DepartmentFaculty[]>([]);
   const [deptSubjects, setDeptSubjects] = useState<DeptSubjectItem[]>([]);
   const [deptTimetables, setDeptTimetables] = useState<Record<string, DeptSectionTimetable>>({});
 
@@ -290,9 +290,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // HOD Module State
   const [sectionProgressList, setSectionProgressList] = useState<SectionProgressItem[]>([]);
 
-  // Computed status for Department: if Basic Science is NOT LOCKED, Department is BLOCKED
-  const departmentStatus: WorkflowStageStatus =
-    basicScienceStatus !== 'LOCKED' ? 'BLOCKED' : departmentManualStatus;
+  // Department stage operates independently without waiting on Basic Science locking
+  const departmentStatus: WorkflowStageStatus = departmentManualStatus;
 
   // Downstream revalidation flag & audit logs
   const [requiresRevalidation, setRequiresRevalidation] = useState<boolean>(false);
@@ -314,6 +313,12 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const requestId = syncTrackerRef.current.nextRequestId();
     setSyncStatus('loading');
     try {
+      const isDeanOnlyRole =
+        currentUser?.backendRole === 'DEAN' ||
+        (currentUser?.role === 'Dean' &&
+          currentUser?.backendRole !== 'ADMIN' &&
+          currentUser?.backendRole !== 'CHIEF_COORDINATOR');
+
       const [
         facRes,
         subRes,
@@ -327,36 +332,65 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         wlRes,
         ttRes,
         slotRes,
-      ] = await Promise.allSettled([
-        aqsApi.getFaculty(),
-        aqsApi.getSubjects(),
-        aqsApi.getDepartments(),
-        aqsApi.getLabs(),
-        aqsApi.getRooms(),
-        aqsApi.getFixedClassrooms(),
-        aqsApi.getSections(),
-        aqsApi.getAllotments(),
-        aqsApi.getPreferences(),
-        aqsApi.getWorkloadRecords(),
-        aqsApi.getTimetables(),
-        aqsApi.getTimetableSlots({ limit: 500 }),
-      ]);
+        crossFacRes,
+      ] = isDeanOnlyRole
+        ? await Promise.allSettled([
+            Promise.resolve([]),
+            Promise.resolve([]),
+            aqsApi.getDepartments(),
+            aqsApi.getLabs(),
+            aqsApi.getRooms(),
+            Promise.resolve([]),
+            Promise.resolve([]),
+            Promise.resolve([]),
+            Promise.resolve([]),
+            Promise.resolve([]),
+            Promise.resolve([]),
+            Promise.resolve([]),
+            Promise.resolve([]),
+          ])
+        : await Promise.allSettled([
+            aqsApi.getFaculty(),
+            aqsApi.getSubjects(),
+            aqsApi.getDepartments(),
+            aqsApi.getLabs(),
+            aqsApi.getRooms(),
+            aqsApi.getFixedClassrooms(),
+            aqsApi.getSections(),
+            aqsApi.getAllotments(),
+            aqsApi.getPreferences(),
+            aqsApi.getWorkloadRecords(),
+            aqsApi.getTimetables(),
+            aqsApi.getTimetableSlots({ limit: 500 }),
+            aqsApi.getFaculty(undefined, 500, true),
+          ]);
 
       // Ignore stale responses if unmounted or a newer sync request was initiated
       if (!isMountedRef.current || !syncTrackerRef.current.isLatest(requestId)) {
         return;
       }
 
-      const criticalResults = [ttRes, slotRes, deptRes, facRes, subRes];
+      const criticalResults = isDeanOnlyRole
+        ? [deptRes, roomRes, labRes]
+        : [ttRes, slotRes, deptRes, facRes, subRes];
       const firstRejected = criticalResults.find((r) => r.status === 'rejected') as PromiseRejectedResult | undefined;
-      const syncOutcome = evaluateSyncOutcome({
-        timetablesOk: ttRes.status === 'fulfilled' && Array.isArray(ttRes.value),
-        slotsOk: slotRes.status === 'fulfilled' && Array.isArray(slotRes.value),
-        departmentsOk: deptRes.status === 'fulfilled' && Array.isArray(deptRes.value),
-        facultyOk: facRes.status === 'fulfilled' && Array.isArray(facRes.value),
-        subjectsOk: subRes.status === 'fulfilled' && Array.isArray(subRes.value),
-        firstError: firstRejected?.reason?.message || null,
-      });
+      const syncOutcome = isDeanOnlyRole
+        ? evaluateSyncOutcome({
+            timetablesOk: roomRes.status === 'fulfilled' && Array.isArray(roomRes.value),
+            slotsOk: labRes.status === 'fulfilled' && Array.isArray(labRes.value),
+            departmentsOk: deptRes.status === 'fulfilled' && Array.isArray(deptRes.value),
+            facultyOk: true,
+            subjectsOk: true,
+            firstError: firstRejected?.reason?.message || null,
+          })
+        : evaluateSyncOutcome({
+            timetablesOk: ttRes.status === 'fulfilled' && Array.isArray(ttRes.value),
+            slotsOk: slotRes.status === 'fulfilled' && Array.isArray(slotRes.value),
+            departmentsOk: deptRes.status === 'fulfilled' && Array.isArray(deptRes.value),
+            facultyOk: facRes.status === 'fulfilled' && Array.isArray(facRes.value),
+            subjectsOk: subRes.status === 'fulfilled' && Array.isArray(subRes.value),
+            firstError: firstRejected?.reason?.message || null,
+          });
 
       // 1. Allotments (Institutional & Subject Allocations)
       let liveAllotments: any[] = [];
@@ -431,7 +465,74 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
       // 4. Faculty (Department & Basic Science)
       if (facRes.status === 'fulfilled' && Array.isArray(facRes.value)) {
-        const liveFaculty: DepartmentFaculty[] = facRes.value.map((f: any, i: number) => {
+        const liveWorkloadRaw: any[] | null =
+          wlRes.status === 'fulfilled' && Array.isArray(wlRes.value) ? wlRes.value : null;
+        const liveTtList: any[] =
+          ttRes.status === 'fulfilled' && Array.isArray(ttRes.value) ? ttRes.value : [];
+
+        const explicitCoordinatorDeptIdForWl =
+          currentUser?.departmentId ??
+          (typeof window !== 'undefined' ? window.localStorage.getItem('aqs_user_department_id') : null);
+        const wlDeptList =
+          deptRes.status === 'fulfilled' && Array.isArray(deptRes.value)
+            ? deptRes.value.map((d: any) => ({ id: d.id, code: d.code, name: d.name }))
+            : departments;
+        const resolvedDeptForWl = resolveCoordinatorDepartment({
+          explicitDepartmentId: explicitCoordinatorDeptIdForWl,
+          departments: wlDeptList,
+        });
+
+        const selectWorkloadRecord = (facId: string, isBasicScience: boolean): any | null => {
+          if (!liveWorkloadRaw) return null;
+          const candidates = liveWorkloadRaw.filter((w: any) => w.faculty_id === facId);
+          if (candidates.length === 0) return null;
+          if (candidates.length === 1) return candidates[0];
+
+          const scopedTts = liveTtList.filter((t: any) => {
+            const semN = Number(t.semester || 0);
+            return isBasicScience
+              ? !t.department_id || semN === 1 || semN === 2
+              : t.department_id === resolvedDeptForWl.departmentId;
+          });
+          const targetAy =
+            scopedTts.find((t: any) => t.academic_year)?.academic_year ||
+            liveAllotments.find((a: any) => a.academic_year)?.academic_year ||
+            null;
+          const targetSem =
+            scopedTts.find((t: any) => t.semester != null)?.semester ??
+            (isBasicScience ? 1 : null);
+
+          let pool = targetAy
+            ? candidates.filter((w: any) => w.academic_year === targetAy)
+            : candidates;
+          if (pool.length === 0) pool = candidates;
+
+          if (targetSem != null) {
+            const semMatches = pool.filter((w: any) => Number(w.semester) === Number(targetSem));
+            if (semMatches.length > 0) pool = semMatches;
+          }
+
+          return [...pool].sort((a: any, b: any) =>
+            String(b.updated_at || '').localeCompare(String(a.updated_at || ''))
+          )[0];
+        };
+
+        const mapDutiesFromRecord = (wlRec: any): FacultyAdditionalDuty[] => {
+          const details = Array.isArray(wlRec?.duty_details) ? wlRec.duty_details : [];
+          if (details.length > 0) {
+            return details.map((d: any, dIdx: number) => ({
+              id: d.id || `duty-${dIdx}`,
+              role: d.role_name || d.role || 'Institutional Duty',
+              hours: Number(d.duty_hours ?? d.hours ?? 0),
+            }));
+          }
+          const dutyTotal = Number(wlRec?.institutional_duty_workload ?? 0);
+          return dutyTotal > 0
+            ? [{ id: 'duty-summary', role: 'Institutional Duties', hours: dutyTotal }]
+            : [];
+        };
+
+        const liveFacultyBase: DepartmentFaculty[] = facRes.value.map((f: any, i: number) => {
           const facultyPrefDoc = livePrefsList.find(
             (p: any) => p.faculty_id === f.id || p.faculty_name?.toLowerCase() === f.name?.toLowerCase()
           );
@@ -452,6 +553,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             .filter((a: any) => a.faculty_id === f.id || a.faculty_name?.toLowerCase() === f.name?.toLowerCase())
             .map((a: any) => a.subject_code || a.subject_name);
 
+          const wlRec = selectWorkloadRecord(f.id, false);
           return {
             id: f.id,
             name: f.name,
@@ -462,19 +564,39 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             hasLoginAccess: f.has_login_access !== undefined ? Boolean(f.has_login_access) : (f.is_active ?? true),
             accountStatus: f.is_active ? 'Active' : 'Inactive',
             eligibleYears: ['Second Year', 'Third Year', 'Fourth Year'],
-            normHours: f.max_weekly_hours || 16,
-            minHours: f.min_weekly_hours || 12,
-            maxHours: f.max_weekly_hours || 16,
-            theoryHours: 0,
-            labHours: 0,
+            normHours: Number(wlRec?.max_allowed_hours ?? f.max_weekly_hours ?? 16),
+            minHours: Number(wlRec?.min_target_hours ?? f.min_weekly_hours ?? 12),
+            maxHours: Number(wlRec?.max_allowed_hours ?? f.max_weekly_hours ?? 16),
+            theoryHours: wlRec ? Number(wlRec.total_theory_hours ?? 0) : 0,
+            labHours: wlRec ? Number(wlRec.total_lab_hours ?? 0) : 0,
             basicScienceHours: 0,
-            additionalDuties: [],
+            hasWorkloadRecord: wlRec !== null,
+            additionalDuties: wlRec ? mapDutiesFromRecord(wlRec) : [],
             preferences: mappedPrefs,
             finalizedPreferences: mappedFinalized,
             assignedCourses: assigned,
           };
         });
-        setDepartmentFaculty(liveFaculty);
+        setDepartmentFaculty((prev) => {
+          if (liveWorkloadRaw !== null) return liveFacultyBase;
+          const prevById = new Map(prev.map((item) => [item.id, item]));
+          return liveFacultyBase.map((item) => {
+            const old = prevById.get(item.id);
+            return old
+              ? {
+                  ...item,
+                  normHours: old.normHours,
+                  minHours: old.minHours,
+                  maxHours: old.maxHours,
+                  theoryHours: old.theoryHours,
+                  labHours: old.labHours,
+                  basicScienceHours: old.basicScienceHours,
+                  hasWorkloadRecord: old.hasWorkloadRecord,
+                  additionalDuties: old.additionalDuties,
+                }
+              : item;
+          });
+        });
 
         const bsDeptIds = new Set(
           (deptRes.status === 'fulfilled' && Array.isArray(deptRes.value) ? deptRes.value : [])
@@ -483,32 +605,83 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         );
         ['dept_math', 'dept_physics', 'dept_chemistry', 'dept_basic_science'].forEach((id) => bsDeptIds.add(id));
 
-        const bsFaculty: DepartmentFaculty[] = facRes.value
+        const bsFacultyBase: DepartmentFaculty[] = facRes.value
           .filter((f: any) => bsDeptIds.has(f.department_id))
-          .map((f: any, i: number) => ({
-            id: f.id,
-            name: f.name,
-            empId: f.emp_id || `BS${String(i + 1).padStart(3, '0')}`,
-            email: f.email || '',
-            department: f.department_id === 'dept_math' ? 'Mathematics' : (f.department_id === 'dept_physics' ? 'Physics' : (f.department_id === 'dept_chemistry' ? 'Chemistry' : f.department_id)),
-            designation: (f.designation === 'HOD' ? 'Head of Department' : (f.designation || 'Assistant Professor')) as any,
-            hasLoginAccess: f.has_login_access !== undefined ? Boolean(f.has_login_access) : (f.is_active ?? true),
-            accountStatus: f.is_active ? 'Active' : 'Inactive',
-            eligibleYears: ['First Year'],
-            normHours: f.max_weekly_hours || 16,
-            minHours: f.min_weekly_hours || 12,
-            maxHours: f.max_weekly_hours || 16,
-            theoryHours: 0,
-            labHours: 0,
-            basicScienceHours: 0,
-            additionalDuties: [],
-            preferences: [],
-            finalizedPreferences: [],
-            assignedCourses: liveAllotments
-              .filter((a: any) => a.faculty_id === f.id)
-              .map((a: any) => a.subject_code || a.subject_name),
-          }));
-        setBasicScienceFaculty(bsFaculty);
+          .map((f: any, i: number) => {
+            const wlRec = selectWorkloadRecord(f.id, true);
+            return {
+              id: f.id,
+              name: f.name,
+              empId: f.emp_id || `BS${String(i + 1).padStart(3, '0')}`,
+              email: f.email || '',
+              department: f.department_id === 'dept_math' ? 'Mathematics' : (f.department_id === 'dept_physics' ? 'Physics' : (f.department_id === 'dept_chemistry' ? 'Chemistry' : f.department_id)),
+              designation: (f.designation === 'HOD' ? 'Head of Department' : (f.designation || 'Assistant Professor')) as any,
+              hasLoginAccess: f.has_login_access !== undefined ? Boolean(f.has_login_access) : (f.is_active ?? true),
+              accountStatus: f.is_active ? 'Active' : 'Inactive',
+              eligibleYears: ['First Year'],
+              normHours: Number(wlRec?.max_allowed_hours ?? f.max_weekly_hours ?? 16),
+              minHours: Number(wlRec?.min_target_hours ?? f.min_weekly_hours ?? 12),
+              maxHours: Number(wlRec?.max_allowed_hours ?? f.max_weekly_hours ?? 16),
+              theoryHours: wlRec ? Number(wlRec.total_theory_hours ?? 0) : 0,
+              labHours: wlRec ? Number(wlRec.total_lab_hours ?? 0) : 0,
+              basicScienceHours: 0,
+              hasWorkloadRecord: wlRec !== null,
+              additionalDuties: wlRec ? mapDutiesFromRecord(wlRec) : [],
+              preferences: [],
+              finalizedPreferences: [],
+              assignedCourses: liveAllotments
+                .filter((a: any) => a.faculty_id === f.id)
+                .map((a: any) => a.subject_code || a.subject_name),
+            };
+          });
+        setBasicScienceFaculty((prev) => {
+          if (liveWorkloadRaw !== null) return bsFacultyBase;
+          const prevById = new Map(prev.map((item) => [item.id, item]));
+          return bsFacultyBase.map((item) => {
+            const old = prevById.get(item.id);
+            return old
+              ? {
+                  ...item,
+                  normHours: old.normHours,
+                  minHours: old.minHours,
+                  maxHours: old.maxHours,
+                  theoryHours: old.theoryHours,
+                  labHours: old.labHours,
+                  basicScienceHours: old.basicScienceHours,
+                  hasWorkloadRecord: old.hasWorkloadRecord,
+                  additionalDuties: old.additionalDuties,
+                }
+              : item;
+          });
+        });
+
+        const crossFacSource =
+          crossFacRes.status === 'fulfilled' && Array.isArray(crossFacRes.value) && crossFacRes.value.length > 0
+            ? crossFacRes.value
+            : facRes.value;
+        const crossFacultyList: DepartmentFaculty[] = crossFacSource.map((f: any, i: number) => ({
+          id: f.id,
+          name: f.name,
+          empId: f.emp_id || `EMP${String(i + 1).padStart(3, '0')}`,
+          email: f.email || '',
+          department: f.department_id || '',
+          designation: (f.designation === 'HOD' ? 'Head of Department' : (f.designation || 'Assistant Professor')) as any,
+          hasLoginAccess: f.has_login_access !== undefined ? Boolean(f.has_login_access) : (f.is_active ?? true),
+          accountStatus: f.is_active ? 'Active' : 'Inactive',
+          eligibleYears: ['Second Year', 'Third Year', 'Fourth Year'],
+          normHours: Number(f.max_weekly_hours ?? 16),
+          minHours: Number(f.min_weekly_hours ?? 12),
+          maxHours: Number(f.max_weekly_hours ?? 16),
+          theoryHours: 0,
+          labHours: 0,
+          basicScienceHours: 0,
+          hasWorkloadRecord: false,
+          additionalDuties: [],
+          preferences: [],
+          finalizedPreferences: [],
+          assignedCourses: [],
+        }));
+        setCrossDepartmentFaculty(crossFacultyList);
       }
 
       // 5. Subjects (Department Courses & Basic Science Cycles)
@@ -541,6 +714,12 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           : subRes.value;
         const liveSubjects: DeptSubjectItem[] = scopedDeptSubjects.map((s: any) => {
           const semNum = s.semester || 3;
+          const ctUpper = String(s.course_type || '').trim().toUpperCase();
+          const ecUpper = String(s.event_category || '').trim().toUpperCase();
+          const codeUpper = String(s.code || s.subject_code || '').trim().toUpperCase();
+          const nameLower = String(s.course_name || s.title || '').trim().toLowerCase();
+          const isOpenElective = Boolean(s.is_open_elective) || ecUpper === 'OPEN_ELECTIVE' || ['OEC', 'POEC', 'OE', 'OPEN_ELECTIVE'].includes(ctUpper);
+          const isPlacement = Boolean(s.is_placement) || ecUpper === 'PLACEMENT' || ctUpper === 'PLACEMENT' || (!codeUpper && nameLower === 'placement');
           return {
             id: s.id,
             courseCode: s.code || '',
@@ -556,6 +735,9 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             hoursPerWeek: s.weekly_hours || 3,
             venue: '',
             assignedFaculty: '',
+            eventCategory: s.event_category || undefined,
+            isOpenElective,
+            isPlacement,
             preferenceMatch: undefined,
           };
         });
@@ -723,10 +905,6 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         slotRes.status === 'fulfilled' &&
         Array.isArray(slotRes.value)
       ) {
-        const deptPlacementsMap: Record<string, DeptPlacement[]> = {};
-        const deanPlacementsMap: Record<string, DeanPlacement[]> = {};
-        const cyclePlacementsMap: Record<string, BasicSciencePlacement[]> = {};
-
         setLiveTimetableSlots(slotRes.value);
         const liveEntries: TimetableCellEntry[] = slotRes.value.map((s: any) => ({
           day: (s.day.charAt(0).toUpperCase() + s.day.slice(1).toLowerCase()) as any,
@@ -742,21 +920,75 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         }));
         setTimetableEntries(liveEntries);
 
+        const normalizeDeptKey = (rawDept?: string | null): string => {
+          const cleaned = String(rawDept || '').trim().replace(/^dept_/i, '').replace(/[^a-z0-9]/gi, '').toUpperCase();
+          return cleaned || 'AIDS';
+        };
+
+        const sectionCycleMap = new Map<string, 'Physics' | 'Chemistry'>();
+        if (secRes.status === 'fulfilled' && Array.isArray(secRes.value)) {
+          secRes.value.forEach((secDoc: any) => {
+            const secCycleRaw = String(secDoc.cycle || '').trim().toUpperCase();
+            if (secCycleRaw !== 'PHYSICS' && secCycleRaw !== 'CHEMISTRY') return;
+            const secAy = String(secDoc.academic_year || '2026-2027').replace('-', '–');
+            const secSem = Number(secDoc.semester || 1);
+            const secLetter = String(secDoc.section || secDoc.name || '').replace(/Section\s*/i, '').trim().toUpperCase();
+            if (secLetter) {
+              sectionCycleMap.set(`${secAy}_${secSem}_${secLetter}`, secCycleRaw === 'CHEMISTRY' ? 'Chemistry' : 'Physics');
+            }
+          });
+        }
+
+        const ttCycleById = new Map<string, 'Physics' | 'Chemistry'>();
+        const resolveFirstYearCycle = (params: {
+          ttId?: string | null;
+          explicitCycle?: string | null;
+          ayStr: string;
+          semNum: number;
+          cleanSec: string;
+          subCode?: string;
+          subTitle?: string;
+        }): 'Physics' | 'Chemistry' => {
+          const exp = String(params.explicitCycle || '').trim().toUpperCase();
+          if (exp === 'CHEMISTRY') return 'Chemistry';
+          if (exp === 'PHYSICS') return 'Physics';
+          const tid = String(params.ttId || '').toLowerCase();
+          if (tid.includes('chem')) return 'Chemistry';
+          if (tid.includes('phys')) return 'Physics';
+          if (tid && ttCycleById.has(tid)) return ttCycleById.get(tid)!;
+          const mapped = sectionCycleMap.get(`${params.ayStr}_${params.semNum}_${params.cleanSec}`);
+          if (mapped) return mapped;
+          if ((params.subCode && params.subCode.toUpperCase().includes('CHE')) || (params.subTitle && params.subTitle.toLowerCase().includes('chemistry'))) {
+            return 'Chemistry';
+          }
+          return 'Physics';
+        };
+
+        ttRes.value.forEach((t: any) => {
+          const isFY = !t.department_id || t.semester === 1 || t.semester === 2;
+          if (!isFY || !t.id) return;
+          const tAy = (t.academic_year || '2026-2027').replace('-', '–');
+          const tSem = Number(t.semester || 1);
+          const tSec = String(t.section || 'A').replace(/Section\s*/i, '').trim().toUpperCase();
+          const resolved = resolveFirstYearCycle({
+            ttId: t.id,
+            explicitCycle: t.cycle,
+            ayStr: tAy,
+            semNum: tSem,
+            cleanSec: tSec,
+          });
+          ttCycleById.set(String(t.id).toLowerCase(), resolved);
+        });
+
+        const slotsByTtId = new Map<string, any[]>();
         slotRes.value.forEach((s: any) => {
-          const semNum = s.semester || 3;
-          const isFY = !s.department_id || semNum === 1 || semNum === 2;
-          const sy = isFY ? 'First Year' : (semNum <= 4 ? 'Second Year' : (semNum <= 6 ? 'Third Year' : 'Fourth Year'));
-          const sem = (semNum % 2 !== 0) ? 'Odd Semester' : 'Even Semester';
-          const cleanSec = (s.section || 'A').replace(/Section\s*/i, '').trim().toUpperCase();
-          const sec = `Section ${cleanSec}`;
-          const dept = isFY ? null : (s.department_id ? s.department_id.replace('dept_', '').toUpperCase() : 'AIDS');
-          const ay = (s.academic_year || '2026-2027').replace('-', '–');
+          const tid = String(s.timetable_id || '').trim();
+          if (!tid) return;
+          if (!slotsByTtId.has(tid)) slotsByTtId.set(tid, []);
+          slotsByTtId.get(tid)!.push(s);
+        });
 
-          const deanKey = isFY
-            ? `${ay}_First Year_${sem}_${sec}`
-            : `${ay}_${sy}_${sem}_${dept || 'AIDS'}_${sec}`;
-          const deptKey = `${ay}_${sy}_${sem}_${dept || 'AIDS'}_${sec}`;
-
+        const mapSlotToDeptPlacement = (s: any) => {
           const day = (s.day.charAt(0).toUpperCase() + s.day.slice(1).toLowerCase()) as any;
           const startPeriod = s.period || s.slot_number || 1;
           const duration = s.duration_slots || 1;
@@ -766,22 +998,39 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           const rawRoom = (s.room_name || s.room_id || '').trim();
           const isPlaceholder = !rawRoom || rawRoom === 'LH-201' || rawRoom === 'Lecture Hall AB04' || rawRoom === 'room_default' || rawRoom.toLowerCase().includes('provisional');
           const roomName = isPlaceholder ? '' : rawRoom;
-
-          if (!deptPlacementsMap[deptKey]) deptPlacementsMap[deptKey] = [];
-          deptPlacementsMap[deptKey].push({
+          return {
             id: s.id,
             day,
             startPeriod,
             duration,
+            subjectId: s.subject_id ?? undefined,
             subjectCode: subCode,
             subjectTitle: subTitle,
+            facultyId: s.faculty_id && s.faculty_id !== 'fac_unassigned' ? s.faculty_id : undefined,
+            coFacultyIds: Array.isArray(s.co_faculty_ids) ? s.co_faculty_ids : undefined,
             facultyName: facName,
             room: roomName,
+            roomId: s.room_id && s.room_id !== 'room_default' ? s.room_id : undefined,
+            labId: s.lab_id || undefined,
             isLockedSlot: s.is_locked || false,
-          });
+            batch: s.batch ?? null,
+            is_practical: Boolean(s.is_practical),
+            is_lab: Boolean(s.is_lab),
+            practicalSessionId: s.practical_session_id ?? undefined,
+          } as any;
+        };
 
-          if (!deanPlacementsMap[deanKey]) deanPlacementsMap[deanKey] = [];
-          deanPlacementsMap[deanKey].push({
+        const mapSlotToDeanPlacement = (s: any) => {
+          const day = (s.day.charAt(0).toUpperCase() + s.day.slice(1).toLowerCase()) as any;
+          const startPeriod = s.period || s.slot_number || 1;
+          const duration = s.duration_slots || 1;
+          const subCode = s.subject_code || s.subject_id;
+          const subTitle = s.subject_name || s.subject_id;
+          const facName = s.faculty_name || s.faculty_id;
+          const rawRoom = (s.room_name || s.room_id || '').trim();
+          const isPlaceholder = !rawRoom || rawRoom === 'LH-201' || rawRoom === 'Lecture Hall AB04' || rawRoom === 'room_default' || rawRoom.toLowerCase().includes('provisional');
+          const roomName = isPlaceholder ? '' : rawRoom;
+          return {
             id: s.id,
             day,
             startPeriod,
@@ -791,141 +1040,172 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
             facultyName: facName,
             room: roomName || undefined,
             subjectId: s.subject_id,
-          });
+          };
+        };
 
-          // Map First Year Basic Science cycles
-          if (isFY) {
-            let cycName = 'Physics';
-            if (s.timetable_id && s.timetable_id.includes('chem')) {
-              cycName = 'Chemistry';
-            } else if (s.timetable_id && s.timetable_id.includes('phys')) {
-              cycName = 'Physics';
-            } else if ((s.subject_code && s.subject_code.toUpperCase().includes('CHE')) || (subTitle && subTitle.toLowerCase().includes('chemistry'))) {
-              cycName = 'Chemistry';
-            } else if (cleanSec === 'C' || cleanSec === 'D') {
-              cycName = 'Chemistry';
-            }
-            const cycKey = `${cycName}_${ay}_${sem}_${sec}`;
-
-            if (!cyclePlacementsMap[cycKey]) cyclePlacementsMap[cycKey] = [];
-            cyclePlacementsMap[cycKey].push({
-              id: s.id,
-              day,
-              startPeriod,
-              duration,
-              subjectCode: subCode,
-              subjectName: subTitle,
-              facultyName: facName,
-              room: roomName,
-              isDeanLocked: s.is_locked || false,
-              lockedReason: s.lock_reason,
-            });
-          }
-        });
+        const mapSlotToCyclePlacement = (s: any) => {
+          const day = (s.day.charAt(0).toUpperCase() + s.day.slice(1).toLowerCase()) as any;
+          const startPeriod = s.period || s.slot_number || 1;
+          const duration = s.duration_slots || 1;
+          const subCode = s.subject_code || s.subject_id;
+          const subTitle = s.subject_name || s.subject_id;
+          const facName = s.faculty_name || s.faculty_id;
+          const rawRoom = (s.room_name || s.room_id || '').trim();
+          const isPlaceholder = !rawRoom || rawRoom === 'LH-201' || rawRoom === 'Lecture Hall AB04' || rawRoom === 'room_default' || rawRoom.toLowerCase().includes('provisional');
+          const roomName = isPlaceholder ? '' : rawRoom;
+          return {
+            id: s.id,
+            day,
+            startPeriod,
+            duration,
+            subjectId: s.subject_id ?? undefined,
+            subjectCode: subCode,
+            subjectName: subTitle,
+            facultyId: s.faculty_id && s.faculty_id !== 'fac_unassigned' ? s.faculty_id : undefined,
+            coFacultyIds: Array.isArray(s.co_faculty_ids) ? s.co_faculty_ids : undefined,
+            facultyName: facName,
+            room: roomName,
+            roomId: s.room_id && s.room_id !== 'room_default' ? s.room_id : undefined,
+            labId: s.lab_id || undefined,
+            isDeanLocked: s.is_locked || false,
+            lockedReason: s.lock_reason,
+            batch: s.batch ?? null,
+            is_practical: Boolean(s.is_practical),
+            is_lab: Boolean(s.is_lab),
+            practicalSessionId: s.practical_session_id ?? undefined,
+          } as any;
+        };
 
         const nextDeptTimetables: Record<string, DeptSectionTimetable> = {};
         const nextDeanTimetables: Record<string, DeanSectionTimetable> = {};
         const nextCycleTimetables: Record<string, CycleSectionTimetable> = {};
-
-        Object.entries(deptPlacementsMap).forEach(([k, placements]) => {
-          const parts = k.split('_');
-          nextDeptTimetables[k] = {
-            academicYear: parts[0] || '2026–2027',
-            studentYear: (parts[1] as any) || 'Second Year',
-            semester: (parts[2] as any) || 'Odd Semester',
-            department: parts[3] || 'AIDS',
-            section: parts[4] || 'Section A',
-            isDraft: true,
-            isPublished: false,
-            lastSaved: new Date().toISOString(),
-            placements,
-          };
-        });
-
-        Object.entries(deanPlacementsMap).forEach(([k, placements]) => {
-          const parts = k.split('_');
-          const isFY = k.includes('First Year');
-          nextDeanTimetables[k] = {
-            academicYear: parts[0] || '2026–2027',
-            studentYear: (parts[1] as any) || 'Second Year',
-            semester: (parts[2] as any) || 'Odd Semester',
-            department: isFY ? null : parts[3] || 'AIDS',
-            section: parts[parts.length - 1] || 'Section A',
-            isLocked: false,
-            placements,
-          };
-        });
-
-        Object.entries(cyclePlacementsMap).forEach(([k, placements]) => {
-          const parts = k.split('_');
-          nextCycleTimetables[k] = {
-            cycle: (parts[0] as any) || 'Physics',
-            academicYear: parts[1] || '2026–2027',
-            studentYear: 'First Year',
-            semester: (parts[2] as any) || 'Odd Semester',
-            section: parts[3] || 'Section A',
-            isLocked: false,
-            placements,
-          };
-        });
+        const deptCanonicalWinner = new Set<string>();
+        const cycleCanonicalWinner = new Set<string>();
 
         setLiveTimetables(ttRes.value);
         ttRes.value.forEach((t: any) => {
-          const isFY = !t.department_id || t.semester === 1 || t.semester === 2;
-          const sy = isFY ? 'First Year' : (t.semester === 3 || t.semester === 4 ? 'Second Year' : (t.semester === 5 || t.semester === 6 ? 'Third Year' : 'Fourth Year'));
+          const semNum = Number(t.semester || (t.semester_type === 'EVEN' ? 2 : 1));
+          const isFY = !t.department_id || semNum === 1 || semNum === 2;
+          const sy = isFY ? 'First Year' : (semNum <= 4 ? 'Second Year' : (semNum <= 6 ? 'Third Year' : 'Fourth Year'));
           const sem = t.semester_type === 'EVEN' ? 'Even Semester' : 'Odd Semester';
           const cleanSec = (t.section || 'A').replace(/Section\s*/i, '').trim().toUpperCase();
           const sec = `Section ${cleanSec}`;
-          const dept = isFY ? null : (t.department_id ? t.department_id.replace('dept_', '').toUpperCase() : 'AIDS');
+          const dept = isFY ? null : normalizeDeptKey(t.department_id);
           const ay = (t.academic_year || '2026-2027').replace('-', '–');
+          const ayUnderscore = (t.academic_year || '2026-2027').replace('–', '-').replace('-', '_');
+          const ttSlots = slotsByTtId.get(String(t.id || '').trim()) || [];
           const k = isFY
             ? `${ay}_First Year_${sem}_${sec}`
             : `${ay}_${sy}_${sem}_${dept}_${sec}`;
 
-          nextDeanTimetables[k] = {
-            academicYear: ay,
-            studentYear: sy,
-            semester: sem,
-            department: dept,
-            section: sec,
-            isLocked: t.status === 'FINALIZED' || t.status === 'LOCKED',
-            placements: deanPlacementsMap[k] || [],
-          };
+          const isFinal = t.status === 'FINALIZED' || t.status === 'PUBLISHED';
+          if (!nextDeanTimetables[k] || ttSlots.length > 0) {
+            nextDeanTimetables[k] = {
+              academicYear: ay,
+              studentYear: sy,
+              semester: sem,
+              department: dept,
+              section: sec,
+              status: isFinal ? (t.status as any) : 'DRAFT',
+              isFinalized: isFinal,
+              placements: ttSlots.map(mapSlotToDeanPlacement),
+            };
+          }
 
-          const deptKey = `${ay}_${sy}_${sem}_${dept || 'AIDS'}_${sec}`;
-          nextDeptTimetables[deptKey] = {
-            academicYear: ay,
-            studentYear: sy as any,
-            semester: sem as any,
-            department: dept || 'AIDS',
-            section: sec,
-            isDraft: t.status !== 'FINALIZED' && t.status !== 'PUBLISHED',
-            isPublished: t.status === 'PUBLISHED',
-            lastSaved: t.updated_at || new Date().toISOString(),
-            placements: deptPlacementsMap[deptKey] || [],
-          };
+          if (!isFY && dept) {
+            const deptKey = `${ay}_${sy}_${sem}_${dept}_${sec}`;
+            const canonicalDeptId = `tt_${ayUnderscore}_${dept.toLowerCase()}_sem${semNum}_sec${cleanSec.toLowerCase()}`;
+            const isCanonical = t.id === canonicalDeptId;
+            if (isCanonical || (!deptCanonicalWinner.has(deptKey) && (!nextDeptTimetables[deptKey] || ttSlots.length > 0))) {
+              if (isCanonical) deptCanonicalWinner.add(deptKey);
+              nextDeptTimetables[deptKey] = {
+                academicYear: ay,
+                studentYear: sy as any,
+                semester: sem as any,
+                department: dept,
+                section: sec,
+                isDraft: t.status !== 'FINALIZED' && t.status !== 'PUBLISHED',
+                isPublished: t.status === 'PUBLISHED',
+                lastSaved: t.updated_at || new Date().toISOString(),
+                placements: mergeConsecutiveLabPlacements(ttSlots.map(mapSlotToDeptPlacement)),
+              };
+            }
+          }
 
           if (isFY) {
-            let cyc = 'Physics';
-            if (t.id && t.id.includes('chem')) {
-              cyc = 'Chemistry';
-            }
+            const cyc = resolveFirstYearCycle({
+              ttId: t.id,
+              explicitCycle: t.cycle,
+              ayStr: ay,
+              semNum,
+              cleanSec,
+            });
             const cycKey = `${cyc}_${ay}_${sem}_${sec}`;
-            nextCycleTimetables[cycKey] = {
-              cycle: cyc as any,
-              academicYear: ay,
-              studentYear: 'First Year',
-              semester: sem,
-              section: sec,
-              isLocked: t.status === 'FINALIZED' || t.status === 'LOCKED',
-              placements: cyclePlacementsMap[cycKey] || [],
-            };
+            const canonicalFyId = `tt_${ayUnderscore}_firstyear_sem${semNum}_sec${cleanSec.toLowerCase()}`;
+            const isCanonical = t.id === canonicalFyId;
+            if (isCanonical || (!cycleCanonicalWinner.has(cycKey) && (!nextCycleTimetables[cycKey] || ttSlots.length > 0))) {
+              if (isCanonical) cycleCanonicalWinner.add(cycKey);
+              nextCycleTimetables[cycKey] = {
+                cycle: cyc as any,
+                academicYear: ay,
+                studentYear: 'First Year',
+                semester: sem,
+                section: sec,
+                status: isFinal ? (t.status as any) : 'DRAFT',
+                isFinalized: isFinal,
+                placements: mergeConsecutiveLabPlacements(ttSlots.map(mapSlotToCyclePlacement)),
+              };
+            }
           }
         });
 
-        setDeptTimetables(nextDeptTimetables);
+        setDeptTimetables((prev) => {
+          const merged: Record<string, DeptSectionTimetable> = { ...prev, ...nextDeptTimetables };
+          Object.keys(merged).forEach((k) => {
+            const inNext = Object.prototype.hasOwnProperty.call(nextDeptTimetables, k);
+            if (!inNext) {
+              if (explicitEmptyKeysRef.current.has(k)) {
+                explicitEmptyKeysRef.current.delete(k);
+                merged[k] = { ...merged[k], placements: [] };
+              }
+              return;
+            }
+            if (merged[k].placements.length === 0) {
+              if (explicitEmptyKeysRef.current.has(k)) {
+                explicitEmptyKeysRef.current.delete(k);
+              } else if (prev[k]?.placements?.length) {
+                merged[k] = { ...merged[k], placements: prev[k].placements };
+              }
+            } else {
+              explicitEmptyKeysRef.current.delete(k);
+            }
+          });
+          return merged;
+        });
         setDeanTimetables(nextDeanTimetables);
-        setCycleTimetables(nextCycleTimetables);
+        setCycleTimetables((prev) => {
+          const merged: Record<string, CycleSectionTimetable> = { ...prev, ...nextCycleTimetables };
+          Object.keys(merged).forEach((k) => {
+            const inNext = Object.prototype.hasOwnProperty.call(nextCycleTimetables, k);
+            if (!inNext) {
+              if (explicitEmptyKeysRef.current.has(k)) {
+                explicitEmptyKeysRef.current.delete(k);
+                merged[k] = { ...merged[k], placements: [] };
+              }
+              return;
+            }
+            if (merged[k].placements.length === 0) {
+              if (explicitEmptyKeysRef.current.has(k)) {
+                explicitEmptyKeysRef.current.delete(k);
+              } else if (prev[k]?.placements?.length) {
+                merged[k] = { ...merged[k], placements: prev[k].placements };
+              }
+            } else {
+              explicitEmptyKeysRef.current.delete(k);
+            }
+          });
+          return merged;
+        });
       }
 
       // 8. Fixed Classrooms, Labs, Rooms, Sections
@@ -978,6 +1258,11 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
     const unsubscribe = realtimeStream.subscribe((event) => {
       if (active) {
+        const evtType = String(event?.type || '').toUpperCase();
+        const evtTtId = String((event as any)?.entity_id || (event as any)?.data?.timetable_id || '').trim();
+        if (evtType === 'TIMETABLE_SAVED' && evtTtId && saveCoordinatorRef.current.isSaving(evtTtId)) {
+          return;
+        }
         if (event && event.type) {
           const t = event.type.toUpperCase();
           if (t.startsWith('FACULTY_')) {
@@ -990,6 +1275,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
           } else if (t.startsWith('TIMETABLE_')) {
             invalidateClientCache('/timetables');
             invalidateClientCache('/timetable-slots');
+            invalidateClientCache('/workload-records');
           } else if (t.startsWith('FIXED_CLASSROOM_')) {
             invalidateClientCache('/fixed-classrooms');
           } else if (t.startsWith('ROOM_') || t.startsWith('FACILITIES_')) {
@@ -1046,7 +1332,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     const newSlot: InstitutionalSlot = {
       ...slot,
       id: `inst-${Date.now()}`,
-      locked: deanStatus === 'LOCKED',
+      locked: false,
     };
     setInstitutionalSlots((prev) => [...prev, newSlot]);
   };
@@ -1061,8 +1347,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setInstitutionalSlots((prev) => prev.filter((s) => s.id !== id));
   };
 
-  const lockDeanSchedule = (remarks: string) => {
-    setDeanStatus('LOCKED');
+  const finalizeInstitutionalSchedule = (remarks: string) => {
+    setDeanStatus('FINALIZED');
     setDeanVersion('v1.0');
     const now = new Date().toLocaleString('en-US', {
       year: 'numeric',
@@ -1071,31 +1357,29 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       hour: '2-digit',
       minute: '2-digit',
     });
-    setDeanLockedTimestamp(now);
-    setInstitutionalSlots((prev) => prev.map((s) => ({ ...s, locked: true })));
+    setDeanFinalizedTimestamp(now);
     setRequiresRevalidation(false);
     pushAudit(
-      'Dean',
-      'Dr. Sudarshan Rao',
-      'LOCKED_INSTITUTIONAL_SCHEDULE',
+      'Principal',
+      'Institutional Administration',
+      'FINALIZED_INSTITUTIONAL_SCHEDULE',
       'Institutional',
-      'v1.0-locked',
-      remarks || 'Institutional fixed slots and activities locked.'
+      'v1.0-finalized',
+      remarks || 'Institutional fixed slots and activities finalized.'
     );
   };
 
   const reopenDeanSchedule = (reason: string) => {
     setDeanStatus('DRAFT');
     setDeanVersion('v1.1-draft');
-    setInstitutionalSlots((prev) => prev.map((s) => ({ ...s, locked: false })));
     setRequiresRevalidation(true);
     pushAudit(
-      'Dean',
-      'Dr. Sudarshan Rao',
+      'Principal',
+      'Institutional Administration',
       'REOPENED_INSTITUTIONAL_SCHEDULE',
       'Institutional',
       'v1.1-draft',
-      reason || 'Reopened institutional slots for amendments. Downstream schedules require revalidation.'
+      reason || 'Reopened institutional schedule for amendments.'
     );
   };
 
@@ -1116,7 +1400,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
   const resolveFacultyRecord = (facultyNameOrId: string) => {
     const clean = (facultyNameOrId || '').trim().toLowerCase();
-    const allFac = [...departmentFaculty, ...basicScienceFaculty];
+    const allFac = [...departmentFaculty, ...basicScienceFaculty, ...crossDepartmentFaculty];
     return allFac.find(
       (f) => f.id.toLowerCase() === clean || f.name.trim().toLowerCase() === clean
     );
@@ -1193,253 +1477,25 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     return saved;
   };
 
-  // Dean Redesign Subject Actions
-  const addDeanSubject = async (sub: Omit<DeanSubject, 'id'>): Promise<void> => {
-    assertBackendConnectedForMutation();
-    const semNumber = resolveSemesterNumber(sub.studentYear, sub.semester, 3);
-    const isFirstYear = sub.studentYear === 'First Year' || semNumber <= 2;
-    const deptId = isFirstYear
-      ? null
-      : sub.department
-      ? `dept_${sub.department.toLowerCase()}`
-      : 'dept_aids';
+  // Dean Subject & Timetable Actions are disabled in the restructured workflow.
+  // Dean role is restricted strictly to Institutional Classrooms & Laboratories management.
+  const DEAN_RESTRICTED_ERROR =
+    'Access denied: Dean responsibilities are restricted to Institutional Classrooms & Laboratories management.';
 
-    const cleanCode = sub.code?.trim().toUpperCase() || '';
-    const newId = cleanCode
-      ? `sub_${cleanCode.toLowerCase().replace(/[^a-z0-9]/g, '_')}`
-      : `sub_dean_${Date.now()}`;
-
-    const isLab = sub.type?.toLowerCase().includes('lab') || sub.type?.toLowerCase().includes('practical') || false;
-    const created = await aqsApi.createSubject(
-      {
-        id: newId,
-        code: cleanCode || undefined,
-        course_name: sub.name,
-        title: sub.name,
-        department_id: deptId,
-        semester: semNumber,
-        credits: typeof sub.credits === 'number' ? sub.credits : (parseInt(String(sub.credits || '3'), 10) || 3),
-        course_type: sub.type || 'Theory',
-        l_t_p: sub.ltp || (isLab ? '0:0:2' : '3:0:0'),
-        is_lab: isLab,
-      },
-      'dean'
-    );
-
-    const savedId = created?.id || newId;
-    if (sub.facultyNames && sub.facultyNames.length > 0) {
-      await upsertAllocationRecord({
-        subjectId: savedId,
-        subjectCode: cleanCode || undefined,
-        subjectName: sub.name,
-        facultyNameOrId: sub.facultyNames[0],
-        academicYear: sub.academicYear,
-        studentYear: sub.studentYear,
-        semesterNum: semNumber,
-        departmentId: deptId,
-        section: sub.section || 'Section A',
-        isPractical: isLab,
-        role: 'dean',
-      });
-    }
-
-    if (isMountedRef.current) {
-      const newSubject: DeanSubject = {
-        ...sub,
-        id: savedId,
-        department: isFirstYear ? null : sub.department,
-      };
-      setDeanSubjects((prev) => [newSubject, ...prev]);
-    }
+  const addDeanSubject = async (_sub: Omit<DeanSubject, 'id'>): Promise<void> => {
+    throw new Error(DEAN_RESTRICTED_ERROR);
   };
 
-  const updateDeanSubject = async (id: string, updates: Partial<DeanSubject>): Promise<void> => {
-    assertBackendConnectedForMutation();
-    const existingSub = deanSubjects.find((s) => s.id === id);
-    const merged = { ...existingSub, ...updates } as DeanSubject;
-    const semNumber = resolveSemesterNumber(merged.studentYear, merged.semester, 3);
-    const isFirstYear = merged.studentYear === 'First Year' || semNumber <= 2;
-    const deptId = isFirstYear
-      ? null
-      : merged.department
-      ? `dept_${merged.department.toLowerCase()}`
-      : 'dept_aids';
-    const isLab = merged.type?.toLowerCase().includes('lab') || merged.type?.toLowerCase().includes('practical') || false;
-
-    const payload: any = {};
-    if (updates.name !== undefined) {
-      payload.course_name = updates.name;
-      payload.title = updates.name;
-    }
-    if (updates.code !== undefined) payload.code = updates.code || null;
-    if (updates.credits !== undefined) {
-      payload.credits = typeof updates.credits === 'number' ? updates.credits : (parseInt(String(updates.credits || '3'), 10) || 3);
-    }
-    if (updates.type !== undefined) payload.course_type = updates.type;
-    if (updates.ltp !== undefined) payload.l_t_p = updates.ltp;
-
-    if (Object.keys(payload).length > 0) {
-      await aqsApi.updateSubject(id, payload, 'dean');
-    }
-
-    if (updates.facultyNames && updates.facultyNames.length > 0) {
-      await upsertAllocationRecord({
-        subjectId: id,
-        subjectCode: merged.code,
-        subjectName: merged.name,
-        facultyNameOrId: updates.facultyNames[0],
-        academicYear: merged.academicYear,
-        studentYear: merged.studentYear,
-        semesterNum: semNumber,
-        departmentId: deptId,
-        section: merged.section || 'Section A',
-        isPractical: isLab,
-        role: 'dean',
-      });
-    } else if (updates.facultyNames && updates.facultyNames.length === 0) {
-      // Deallocation: Delete matching allotment for this subject and scope
-      const existingAlloc = subjectAllocations.find(
-        (a) => (a.subjectId === id || (merged.code && a.courseCode === merged.code))
-      );
-      if (existingAlloc?.id && !existingAlloc.id.startsWith('alloc-')) {
-        try {
-          await aqsApi.deleteAllotment(existingAlloc.id, 'dean');
-        } catch (err) {
-          console.warn('Could not persist Dean allotment deletion:', err);
-        }
-      }
-      if (isMountedRef.current) {
-        setSubjectAllocations((prev) => prev.filter((a) => a.id !== existingAlloc?.id && a.subjectId !== id));
-      }
-    }
-
-    if (isMountedRef.current) {
-      setDeanSubjects((prev) =>
-        prev.map((s) => (s.id === id ? { ...s, ...updates, department: isFirstYear ? null : merged.department } : s))
-      );
-    }
+  const updateDeanSubject = async (_id: string, _updates: Partial<DeanSubject>): Promise<void> => {
+    throw new Error(DEAN_RESTRICTED_ERROR);
   };
 
-  const deleteDeanSubject = async (id: string): Promise<void> => {
-    assertBackendConnectedForMutation();
-    await aqsApi.deleteSubject(id, 'dean');
-    if (isMountedRef.current) {
-      setDeanSubjects((prev) => prev.filter((s) => s.id !== id));
-    }
+  const deleteDeanSubject = async (_id: string): Promise<void> => {
+    throw new Error(DEAN_RESTRICTED_ERROR);
   };
 
-  // Dean Redesign Timetable Actions (Save Draft, Lock, Unlock)
-  const saveDeanSectionTimetable = async (key: string, data: DeanSectionTimetable): Promise<void> => {
-    const { ttId, semesterNum, departmentId, cleanAy, cleanSection } = buildDeanTimetableId({
-      academicYear: data.academicYear,
-      studentYear: data.studentYear,
-      semester: data.semester,
-      department: data.department,
-      section: data.section,
-    });
-
-    saveCoordinatorRef.current.assertCanSave({
-      syncStatus,
-      isBackendConnected,
-      isUsingFallbackData,
-      timetableId: ttId,
-      scopeKey: key,
-      academicYear: cleanAy,
-      semester: semesterNum,
-      section: cleanSection,
-    });
-
-    saveCoordinatorRef.current.beginSave(ttId);
-    setActiveSaveCount((c) => c + 1);
-    try {
-      const draftPayload: TimetableDraftPayload = {
-        timetable_id: ttId,
-        academic_year: cleanAy,
-        semester: semesterNum,
-        semester_type: semesterNum % 2 !== 0 ? 'ODD' : 'EVEN',
-        department_id: departmentId,
-        section: cleanSection,
-        status: data.isLocked ? 'FINALIZED' : 'DRAFT',
-        placements: (data.placements || []).map((p) => ({
-          day: p.day,
-          start_period: p.startPeriod,
-          duration: p.duration || 1,
-          subject_code: p.subjectCode,
-          subject_name: p.subjectName,
-          faculty_name: p.facultyName,
-          room: p.room,
-          is_locked: false,
-          is_practical: false,
-        })),
-      };
-
-      await aqsApi.saveTimetableDraft(draftPayload);
-      if (isMountedRef.current) {
-        setDeanTimetables((prev) => ({
-          ...prev,
-          [key]: data,
-        }));
-      }
-    } finally {
-      saveCoordinatorRef.current.endSave(ttId);
-      if (isMountedRef.current) {
-        setActiveSaveCount((c) => Math.max(0, c - 1));
-      }
-    }
-  };
-
-  const lockDeanSectionTimetable = (key: string) => {
-    const now = new Date().toLocaleString('en-US', {
-      year: 'numeric',
-      month: 'short',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    });
-    setDeanTimetables((prev) => {
-      const existing = prev[key];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [key]: {
-          ...existing,
-          isLocked: true,
-          lockedAt: now,
-          lockedBy: 'Dr. Sudarshan Rao (Dean Academics)',
-        },
-      };
-    });
-    setDeanStatus('LOCKED');
-    pushAudit(
-      'Dean',
-      'Dr. Sudarshan Rao',
-      'LOCKED_SECTION_TIMETABLE',
-      'Institutional',
-      deanVersion,
-      `Finalized and locked institutional allocation for ${key}. Downstream coordinators granted view access.`
-    );
-  };
-
-  const unlockDeanSectionTimetable = (key: string) => {
-    setDeanTimetables((prev) => {
-      const existing = prev[key];
-      if (!existing) return prev;
-      return {
-        ...prev,
-        [key]: {
-          ...existing,
-          isLocked: false,
-        },
-      };
-    });
-    pushAudit(
-      'Dean',
-      'Dr. Sudarshan Rao',
-      'REOPENED_SECTION_TIMETABLE',
-      'Institutional',
-      deanVersion,
-      `Reopened draft allocation for ${key} for administrative revisions.`
-    );
+  const saveDeanSectionTimetable = async (_key: string, _data: DeanSectionTimetable): Promise<void> => {
+    throw new Error(DEAN_RESTRICTED_ERROR);
   };
 
   // Basic Science Handlers
@@ -1449,8 +1505,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     );
   };
 
-  const lockBasicScienceSchedule = (remarks: string) => {
-    setBasicScienceManualStatus('LOCKED');
+  const finalizeBasicScienceSchedule = (remarks: string) => {
+    setBasicScienceManualStatus('FINALIZED');
     setBasicScienceVersion('v1.0');
     const now = new Date().toLocaleString('en-US', {
       year: 'numeric',
@@ -1459,14 +1515,14 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       hour: '2-digit',
       minute: '2-digit',
     });
-    setBasicScienceLockedTimestamp(now);
+    setBasicScienceFinalizedTimestamp(now);
     pushAudit(
       'Basic Science Coordinator',
       'Dr. Ravindra',
-      'LOCKED_BASIC_SCIENCE_SCHEDULE',
+      'FINALIZED_BASIC_SCIENCE_SCHEDULE',
       'Basic Science',
-      'v1.0-locked',
-      remarks || 'First-year Physics and Chemistry cycle allocations locked.'
+      'v1.0-finalized',
+      remarks || 'First-year Physics and Chemistry cycle allocations finalized.'
     );
   };
 
@@ -1645,27 +1701,96 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         department_id: departmentId, // null: First Year must NOT receive an engineering department ID
         section: cleanSection,
         cycle: data.cycle,
-        status: data.isLocked ? 'FINALIZED' : 'DRAFT',
-        placements: (data.placements || []).map((p) => ({
-          day: p.day,
-          start_period: p.startPeriod,
-          duration: p.duration || 1,
-          subject_code: p.subjectCode,
-          subject_name: p.subjectName,
-          faculty_name: p.facultyName,
-          room: p.room,
-          is_locked: p.isDeanLocked || false,
-          lock_reason: p.lockedReason,
-          is_practical: false,
-        })),
+        status: data.status || (data.isFinalized ? 'FINALIZED' : 'DRAFT'),
+        placements: (data.placements || []).map((p) => {
+          const rawFacId = (p as any).facultyId ?? (p as any).faculty_id;
+          const cleanFacId = rawFacId && rawFacId !== 'fac_unassigned' && rawFacId !== 'Unassigned' ? rawFacId : undefined;
+          const rawRoomId = (p as any).roomId ?? (p as any).room_id;
+          const cleanRoomId = rawRoomId && rawRoomId !== 'room_default' ? rawRoomId : undefined;
+          const rawLabId = (p as any).labId ?? (p as any).lab_id;
+          const cleanLabId = rawLabId || undefined;
+          const rawCoFacs = (p as any).coFacultyIds ?? (p as any).co_faculty_ids;
+          return {
+            id: p.id || undefined,
+            day: p.day,
+            start_period: p.startPeriod,
+            duration: p.duration || 1,
+            subject_id: (p as any).subjectId ?? (p as any).subject_id ?? undefined,
+            subject_code: p.subjectCode,
+            subject_name: p.subjectName,
+            faculty_id: cleanFacId,
+            co_faculty_ids: Array.isArray(rawCoFacs) ? rawCoFacs : undefined,
+            faculty_name: p.facultyName,
+            room: p.room,
+            room_id: cleanRoomId,
+            lab_id: cleanLabId,
+            is_locked: false,
+            lock_reason: undefined,
+            is_practical: Boolean((p as any).is_practical ?? (p as any).isPractical ?? false),
+            is_lab: Boolean((p as any).is_lab ?? (p as any).isLab ?? false),
+            batch: (p as any).batch ?? undefined,
+          };
+        }),
       };
 
-      await aqsApi.saveTimetableDraft(draftPayload);
+      const saveRes = await aqsApi.saveTimetableDraft(draftPayload);
+      if ((saveRes?.slot_count ?? draftPayload.placements.length) === 0) {
+        explicitEmptyKeysRef.current.add(key);
+      } else {
+        explicitEmptyKeysRef.current.delete(key);
+      }
       if (isMountedRef.current) {
         setCycleTimetables((prev) => ({
           ...prev,
           [key]: data,
         }));
+      }
+      invalidateClientCache('/workload-records');
+      try {
+        const refreshedWl = await aqsApi.getWorkloadRecords(cleanAy);
+        if (isMountedRef.current && Array.isArray(refreshedWl)) {
+          const pickWl = (facId: string) => {
+            const matches = refreshedWl.filter((w: any) => w.faculty_id === facId);
+            if (matches.length === 0) return null;
+            return (
+              matches.find((w: any) => w.academic_year === cleanAy && Number(w.semester) === semesterNum) ||
+              matches.find((w: any) => w.academic_year === cleanAy) ||
+              matches[0]
+            );
+          };
+          const mapDuties = (wlRec: any): FacultyAdditionalDuty[] => {
+            const details = Array.isArray(wlRec?.duty_details) ? wlRec.duty_details : [];
+            if (details.length > 0) {
+              return details.map((d: any, dIdx: number) => ({
+                id: d.id || `duty-${dIdx}`,
+                role: d.role_name || d.role || 'Institutional Duty',
+                hours: Number(d.duty_hours ?? d.hours ?? 0),
+              }));
+            }
+            const dutyTotal = Number(wlRec?.institutional_duty_workload ?? 0);
+            return dutyTotal > 0 ? [{ id: 'duty-summary', role: 'Institutional Duties', hours: dutyTotal }] : [];
+          };
+          const hydrateList = (list: DepartmentFaculty[]) =>
+            list.map((fac) => {
+              const wlRec = pickWl(fac.id);
+              if (!wlRec) return fac;
+              return {
+                ...fac,
+                normHours: Number(wlRec.max_allowed_hours ?? fac.normHours),
+                minHours: Number(wlRec.min_target_hours ?? fac.minHours),
+                maxHours: Number(wlRec.max_allowed_hours ?? fac.maxHours),
+                theoryHours: Number(wlRec.total_theory_hours ?? 0),
+                labHours: Number(wlRec.total_lab_hours ?? 0),
+                basicScienceHours: 0,
+                hasWorkloadRecord: true,
+                additionalDuties: mapDuties(wlRec),
+              };
+            });
+          setBasicScienceFaculty(hydrateList);
+          setDepartmentFaculty(hydrateList);
+        }
+      } catch (wlErr) {
+        console.warn('Workload refresh after cycle draft save skipped:', wlErr);
       }
     } finally {
       saveCoordinatorRef.current.endSave(ttId);
@@ -1675,7 +1800,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     }
   };
 
-  const lockCycleTimetable = (key: string) => {
+  const finalizeCycleTimetable = (key: string) => {
     const now = new Date().toLocaleString('en-US', {
       year: 'numeric',
       month: 'short',
@@ -1690,23 +1815,24 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         ...prev,
         [key]: {
           ...existing,
-          isLocked: true,
-          lockedAt: now,
-          lockedBy: 'Dr. Ravindra (Basic Science Coordinator)',
+          status: 'FINALIZED',
+          isFinalized: true,
+          finalizedAt: now,
+          finalizedBy: 'Dr. Ravindra (Basic Science Coordinator)',
         },
       };
     });
     pushAudit(
       'Basic Science Coordinator',
       'Dr. Ravindra',
-      'LOCKED_CYCLE_TIMETABLE',
+      'FINALIZED_CYCLE_TIMETABLE',
       'Basic Science',
-      'v1.0-locked',
-      `Locked and finalized allocation for ${key}. Certified for student publication.`
+      'v1.0-finalized',
+      `Finalized timetable allocation for ${key} and made available for verification.`
     );
   };
 
-  const unlockCycleTimetable = (key: string) => {
+  const reopenCycleTimetable = (key: string) => {
     setCycleTimetables((prev) => {
       const existing = prev[key];
       if (!existing) return prev;
@@ -1714,7 +1840,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         ...prev,
         [key]: {
           ...existing,
-          isLocked: false,
+          status: 'DRAFT',
+          isFinalized: false,
         },
       };
     });
@@ -1724,7 +1851,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       'REOPENED_CYCLE_TIMETABLE',
       'Basic Science',
       'v1.1-draft',
-      `Reopened draft allocation for ${key} for administrative revisions.`
+      `Reopened draft allocation for ${key} for revisions.`
     );
   };
 
@@ -2356,27 +2483,96 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         semester_type: semesterNum % 2 !== 0 ? 'ODD' : 'EVEN',
         department_id: departmentId,
         section: cleanSection,
-        status: data.isPublished ? 'FINALIZED' : 'DRAFT',
-        placements: (data.placements || []).map((p) => ({
-          day: p.day,
-          start_period: p.startPeriod,
-          duration: p.duration || 1,
-          subject_code: p.subjectCode,
-          subject_name: p.subjectTitle,
-          faculty_name: p.facultyName,
-          room: p.room,
-          is_locked: p.isLockedSlot || false,
-          lock_reason: p.lockedReason,
-          is_practical: false,
-        })),
+        status: data.isPublished ? 'PUBLISHED' : 'DRAFT',
+        placements: (data.placements || []).map((p) => {
+          const rawFacId = (p as any).facultyId ?? (p as any).faculty_id;
+          const cleanFacId = rawFacId && rawFacId !== 'fac_unassigned' && rawFacId !== 'Unassigned' ? rawFacId : undefined;
+          const rawRoomId = (p as any).roomId ?? (p as any).room_id;
+          const cleanRoomId = rawRoomId && rawRoomId !== 'room_default' ? rawRoomId : undefined;
+          const rawLabId = (p as any).labId ?? (p as any).lab_id;
+          const cleanLabId = rawLabId || undefined;
+          const rawCoFacs = (p as any).coFacultyIds ?? (p as any).co_faculty_ids;
+          return {
+            id: p.id || undefined,
+            day: p.day,
+            start_period: p.startPeriod,
+            duration: p.duration || 1,
+            subject_id: (p as any).subjectId ?? (p as any).subject_id ?? undefined,
+            subject_code: p.subjectCode,
+            subject_name: p.subjectTitle,
+            faculty_id: cleanFacId,
+            co_faculty_ids: Array.isArray(rawCoFacs) ? rawCoFacs : undefined,
+            faculty_name: p.facultyName,
+            room: p.room,
+            room_id: cleanRoomId,
+            lab_id: cleanLabId,
+            is_locked: false,
+            lock_reason: undefined,
+            is_practical: Boolean((p as any).is_practical ?? (p as any).isPractical ?? false),
+            is_lab: Boolean((p as any).is_lab ?? (p as any).isLab ?? false),
+            batch: (p as any).batch ?? undefined,
+          };
+        }),
       };
 
-      await aqsApi.saveTimetableDraft(draftPayload);
+      const saveRes = await aqsApi.saveTimetableDraft(draftPayload);
+      if ((saveRes?.slot_count ?? draftPayload.placements.length) === 0) {
+        explicitEmptyKeysRef.current.add(key);
+      } else {
+        explicitEmptyKeysRef.current.delete(key);
+      }
       if (isMountedRef.current) {
         setDeptTimetables((prev) => ({
           ...prev,
           [key]: data,
         }));
+      }
+      invalidateClientCache('/workload-records');
+      try {
+        const refreshedWl = await aqsApi.getWorkloadRecords(cleanAy);
+        if (isMountedRef.current && Array.isArray(refreshedWl)) {
+          const pickWl = (facId: string) => {
+            const matches = refreshedWl.filter((w: any) => w.faculty_id === facId);
+            if (matches.length === 0) return null;
+            return (
+              matches.find((w: any) => w.academic_year === cleanAy && Number(w.semester) === semesterNum) ||
+              matches.find((w: any) => w.academic_year === cleanAy) ||
+              matches[0]
+            );
+          };
+          const mapDuties = (wlRec: any): FacultyAdditionalDuty[] => {
+            const details = Array.isArray(wlRec?.duty_details) ? wlRec.duty_details : [];
+            if (details.length > 0) {
+              return details.map((d: any, dIdx: number) => ({
+                id: d.id || `duty-${dIdx}`,
+                role: d.role_name || d.role || 'Institutional Duty',
+                hours: Number(d.duty_hours ?? d.hours ?? 0),
+              }));
+            }
+            const dutyTotal = Number(wlRec?.institutional_duty_workload ?? 0);
+            return dutyTotal > 0 ? [{ id: 'duty-summary', role: 'Institutional Duties', hours: dutyTotal }] : [];
+          };
+          const hydrateList = (list: DepartmentFaculty[]) =>
+            list.map((fac) => {
+              const wlRec = pickWl(fac.id);
+              if (!wlRec) return fac;
+              return {
+                ...fac,
+                normHours: Number(wlRec.max_allowed_hours ?? fac.normHours),
+                minHours: Number(wlRec.min_target_hours ?? fac.minHours),
+                maxHours: Number(wlRec.max_allowed_hours ?? fac.maxHours),
+                theoryHours: Number(wlRec.total_theory_hours ?? 0),
+                labHours: Number(wlRec.total_lab_hours ?? 0),
+                basicScienceHours: 0,
+                hasWorkloadRecord: true,
+                additionalDuties: mapDuties(wlRec),
+              };
+            });
+          setDepartmentFaculty(hydrateList);
+          setBasicScienceFaculty(hydrateList);
+        }
+      } catch (wlErr) {
+        console.warn('Workload refresh after department draft save skipped:', wlErr);
       }
     } finally {
       saveCoordinatorRef.current.endSave(ttId);
@@ -2489,18 +2685,6 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
     setDepartmentFaculty((prev) =>
       prev.map((f) => (f.id === facultyId ? { ...f, preferences: prefs } : f))
     );
-    aqsApi.submitPreferences({
-      academic_year: '2026-2027',
-      semester: 3,
-      department_id: 'dept_aids',
-      preferences: prefs.map((p) => ({
-        subject_id: p.subjectCode.toLowerCase().startsWith('sub_') ? p.subjectCode : `sub_${p.subjectCode.toLowerCase()}`,
-        preference_rank: p.priority,
-        notes: p.justification,
-      })),
-    }).catch((err) => {
-      console.warn('Could not persist faculty preferences to backend:', err);
-    });
   };
 
   // HOD Module Actions
@@ -2635,13 +2819,13 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         deanStatus,
         deanVersion,
-        deanLockedTimestamp,
-        deanLockedBy,
+        deanFinalizedTimestamp,
+        deanFinalizedBy,
         institutionalSlots,
         addInstitutionalSlot,
         updateInstitutionalSlot,
         removeInstitutionalSlot,
-        lockDeanSchedule,
+        finalizeInstitutionalSchedule,
         reopenDeanSchedule,
 
         deanSubjects,
@@ -2651,15 +2835,13 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         deanTimetables,
         saveDeanSectionTimetable,
-        lockDeanSectionTimetable,
-        unlockDeanSectionTimetable,
 
         basicScienceStatus,
         basicScienceVersion,
-        basicScienceLockedTimestamp,
+        basicScienceFinalizedTimestamp,
         firstYearSections,
         updateFirstYearSection,
-        lockBasicScienceSchedule,
+        finalizeBasicScienceSchedule,
         reopenBasicScienceSchedule,
 
         physicsSubjects,
@@ -2680,8 +2862,8 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
 
         cycleTimetables,
         saveCycleTimetable,
-        lockCycleTimetable,
-        unlockCycleTimetable,
+        finalizeCycleTimetable,
+        reopenCycleTimetable,
         basicScienceFaculty,
         addBasicScienceFaculty,
         updateBasicScienceFaculty,
@@ -2705,6 +2887,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         reopenDepartmentTimetable,
 
         departmentFaculty,
+        crossDepartmentFaculty,
         addDepartmentFaculty,
         updateDepartmentFaculty,
         deleteDepartmentFaculty,

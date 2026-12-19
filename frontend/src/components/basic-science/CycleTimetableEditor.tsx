@@ -1,8 +1,6 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
   Save,
-  Lock,
-  Unlock,
   AlertTriangle,
   CheckCircle2,
   Plus,
@@ -19,6 +17,7 @@ import { aqsApi } from '../../services/api';
 import { useDragAutoScroll } from '../../hooks/useDragAutoScroll';
 import { GeneratorCourseTable, GeneratorCourseItem } from '../common/GeneratorCourseTable';
 import { TimetableRoomSelector } from '../common/TimetableRoomSelector';
+import { ClearTimetableConfirmModal } from '../common/ClearTimetableConfirmModal';
 import { NaturalLanguageConstraintManager } from '../common/NaturalLanguageConstraintManager';
 import { DownloadPdfButton } from '../common/DownloadPdfButton';
 import { getTimetablePdfFilename } from '../../utils/timetablePdfExport';
@@ -27,7 +26,7 @@ import {
   BasicSciencePlacement,
   CycleSectionTimetable,
 } from '../../data/workflowDemoData';
-import { shouldApplyRemotePlacements, categorizeBasicScienceFaculty } from '../../utils/syncIntegrity';
+import { shouldApplyRemotePlacements, categorizeBasicScienceFaculty, mergeConsecutiveLabPlacements, violatesProtectedBreak } from '../../utils/syncIntegrity';
 
 const ACADEMIC_YEARS = ['2026–2027', '2025–2026', '2027–2028'];
 const STUDENT_YEARS = ['First Year'];
@@ -64,8 +63,8 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
     removeCycleSection,
     cycleTimetables,
     saveCycleTimetable,
-    lockCycleTimetable,
-    unlockCycleTimetable,
+    finalizeCycleTimetable,
+    reopenCycleTimetable,
     basicScienceFaculty,
     departmentFaculty,
     departments,
@@ -127,11 +126,12 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
   // Active composite key
   const timetableKey = `${cycle}_${selectedAcademicYear}_${selectedSemester}_${selectedSection}`;
 
-  // Local Placements and Lock State
+  // Local Placements and Finalized State
   const [placements, setPlacements] = useState<BasicSciencePlacement[]>([]);
-  const [isLocked, setIsLocked] = useState(false);
+  const [isFinalized, setIsFinalized] = useState(false);
   const [isSaving, setIsSaving] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
+  const [showClearConfirm, setShowClearConfirm] = useState(false);
 
   // Status notifications
   const [toastMsg, setToastMsg] = useState<{
@@ -191,10 +191,14 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
     const existing = cycleTimetables[timetableKey];
     if (existing) {
       setPlacements(existing.placements || []);
-      setIsLocked(existing.isLocked || false);
+      setIsFinalized(
+        Boolean(existing.isFinalized) ||
+          existing.status === 'FINALIZED' ||
+          existing.status === 'PUBLISHED'
+      );
     } else {
       setPlacements([]);
-      setIsLocked(false);
+      setIsFinalized(false);
     }
     setClashes([]);
     setHasRunClashCheck(false);
@@ -305,13 +309,13 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
 
   // Drag from Subject Tray
   const handleTrayDragStart = (e: React.DragEvent, subject: BasicScienceSubject) => {
-    if (isLocked) return;
+    if (isFinalized) return;
     e.dataTransfer.setData('application/json', JSON.stringify({ type: 'TRAY_SUBJECT', subject }));
   };
 
   // Drag placed cell to move
   const handlePlacementDragStart = (e: React.DragEvent, placement: BasicSciencePlacement) => {
-    if (isLocked || placement.isDeanLocked) return;
+    if (isFinalized) return;
     e.dataTransfer.setData(
       'application/json',
       JSON.stringify({ type: 'MOVE_PLACEMENT', placementId: placement.id })
@@ -322,19 +326,7 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
   const handleCellDrop = (e: React.DragEvent, day: (typeof DAYS)[number], startPeriod: number) => {
     e.preventDefault();
     setDragOverCell(null);
-    if (isLocked) return;
-
-    // Check if target cell or adjacent period is occupied by a Dean-locked institutional slot
-    const targetOccupied = placements.find(
-      (p) => p.day === day && p.startPeriod <= startPeriod && startPeriod < p.startPeriod + p.duration
-    );
-    if (targetOccupied?.isDeanLocked) {
-      setToastMsg({
-        type: 'error',
-        text: `Cannot overwrite Dean-locked institutional slot: "${targetOccupied.subjectName}".`,
-      });
-      return;
-    }
+    if (isFinalized) return;
 
     try {
       const raw = e.dataTransfer.getData('application/json');
@@ -344,41 +336,43 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
       if (data.type === 'MOVE_PLACEMENT') {
         const moveId = data.placementId;
         const target = placements.find((p) => p.id === moveId);
-        if (!target || target.isDeanLocked) return;
+        if (!target) return;
 
-        // Check collision at new slot
-        const collision = placements.find(
-          (p) =>
-            p.id !== moveId &&
-            p.day === day &&
-            Math.max(p.startPeriod, startPeriod) <
-              Math.min(p.startPeriod + p.duration, startPeriod + target.duration)
+        if (violatesProtectedBreak(startPeriod, target.duration || 1)) {
+          setToastMsg({
+            type: 'error',
+            text: 'Cannot place this session: Tea break and lunch break are protected institutional periods.',
+          });
+          return;
+        }
+
+        // Remove ALL overlapping placements at destination (whole-section or matching batch)
+        const targetBatch = String((target as any).batch || 'WHOLE_SECTION').toUpperCase();
+        const overlappingIds = new Set(
+          placements
+            .filter((p) => {
+              if (p.id === moveId || p.day !== day) return false;
+              const overlapsTime =
+                Math.max(p.startPeriod, startPeriod) <
+                Math.min(p.startPeriod + p.duration, startPeriod + target.duration);
+              if (!overlapsTime) return false;
+              const pBatch = String((p as any).batch || 'WHOLE_SECTION').toUpperCase();
+              return targetBatch === 'WHOLE_SECTION' || pBatch === 'WHOLE_SECTION' || targetBatch === pBatch;
+            })
+            .map((p) => p.id)
         );
 
-        if (collision) {
-          if (collision.isDeanLocked) {
-            setToastMsg({
-              type: 'error',
-              text: `Collision with Dean-locked period "${collision.subjectName}". Move cancelled.`,
-            });
-            return;
-          }
-          // Remove colliding placement
-          isDirtyRef.current = true;
-          setPlacements((prev) =>
-            prev.filter((p) => p.id !== collision.id).map((p) =>
-              p.id === moveId ? { ...p, day, startPeriod } : p
-            )
-          );
+        isDirtyRef.current = true;
+        setPlacements((prev) =>
+          prev
+            .filter((p) => !overlappingIds.has(p.id))
+            .map((p) => (p.id === moveId ? { ...p, day, startPeriod } : p))
+        );
+        if (overlappingIds.size > 0) {
           setToastMsg({
             type: 'info',
-            text: `Moved "${target.subjectCode}" to ${day} Period ${startPeriod}. Replaced overlapping cell.`,
+            text: `Moved "${target.subjectCode || target.subjectName}" to ${day} Period ${startPeriod}. Replaced ${overlappingIds.size} overlapping placement(s).`,
           });
-        } else {
-          isDirtyRef.current = true;
-          setPlacements((prev) =>
-            prev.map((p) => (p.id === moveId ? { ...p, day, startPeriod } : p))
-          );
         }
       } else if (data.type === 'TRAY_SUBJECT') {
         const sub: BasicScienceSubject = data.subject;
@@ -404,20 +398,11 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
     }
     const { day, startPeriod, subject } = pendingDrop;
     const duration = modalDuration;
-
-    // Check collision with Dean-locked slots
-    const deanCollision = placements.find(
-      (p) =>
-        p.isDeanLocked &&
-        p.day === day &&
-        Math.max(p.startPeriod, startPeriod) < Math.min(p.startPeriod + p.duration, startPeriod + duration)
-    );
-    if (deanCollision) {
+    if (violatesProtectedBreak(startPeriod, duration)) {
       setToastMsg({
         type: 'error',
-        text: `Cannot place here: Overlaps with Dean-locked slot "${deanCollision.subjectName}".`,
+        text: 'Cannot place this session: Tea break and lunch break are protected institutional periods.',
       });
-      setPendingDrop(null);
       return;
     }
 
@@ -434,7 +419,6 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
       isMerged: duration > 1,
     };
 
-    // Filter out any non-locked overlapping placements
     isDirtyRef.current = true;
     setPlacements((prev) => {
       const filtered = prev.filter(
@@ -457,15 +441,7 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
 
   // Remove placement
   const handleRemovePlacement = (id: string) => {
-    if (isLocked) return;
-    const item = placements.find((p) => p.id === id);
-    if (item?.isDeanLocked) {
-      setToastMsg({
-        type: 'error',
-        text: 'Dean-locked institutional periods are immutable and cannot be deleted.',
-      });
-      return;
-    }
+    if (isFinalized) return;
     isDirtyRef.current = true;
     setPlacements((prev) => prev.filter((p) => p.id !== id));
   };
@@ -626,13 +602,17 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
       }
 
       if (!res || res.status === 'INFEASIBLE' || !res.slots || res.slots.length === 0) {
+        const partialReason = res?.unscheduled_sessions?.find((session) => session.reason)?.reason;
         const errorReason =
+          partialReason ||
           res?.diagnostics?.reason ||
           res?.validation_messages?.[0] ||
           'Timetable generation is infeasible with current lab, room, or workload constraints.';
         setToastMsg({
-          type: 'error',
-          text: `Timetable generation was infeasible: ${errorReason}`,
+          type: res?.is_complete === false ? 'info' : 'error',
+          text: res?.is_complete === false
+            ? `No sessions were scheduled. ${res.unscheduled_session_count} of ${res.required_session_count} required sessions remain unscheduled: ${errorReason}`
+            : `Timetable generation was infeasible: ${errorReason}`,
         });
         return;
       }
@@ -641,7 +621,6 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
       const mappedPlacements: BasicSciencePlacement[] = res.slots.map((s: any) => {
         const rawDay = s.day || 'Monday';
         const dayName = (rawDay.charAt(0).toUpperCase() + rawDay.slice(1).toLowerCase()) as any;
-        const isLocked = Boolean(s.is_locked || (s.id && s.id.includes('locked')));
         const matchedSub = subjects.find(
           (sub) => sub.id === s.subject_id || (sub.code && sub.code === s.subject_id)
         );
@@ -653,25 +632,41 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
           subjectId: s.subject_id,
           subjectCode: matchedSub?.code || s.subject_id || '',
           subjectName: matchedSub?.name || s.subject_name || s.allocation_notes || s.subject_id,
+          facultyId: s.faculty_id && s.faculty_id !== 'fac_unassigned' ? s.faculty_id : undefined,
+          coFacultyIds: Array.isArray(s.co_faculty_ids) ? s.co_faculty_ids : undefined,
           facultyName: s.faculty_name || s.faculty_id || matchedSub?.facultyNames?.join(', ') || 'Assigned Faculty',
           room: s.lab_id
             ? `${cycle} Lab (${s.lab_id})`
             : (s.room_name || (s.room_id && !s.room_id.toLowerCase().includes('provisional') ? s.room_id : `${cycle} Classroom`)),
+          roomId: s.room_id && s.room_id !== 'room_default' ? s.room_id : undefined,
+          labId: s.lab_id || undefined,
           isMerged: Boolean(s.is_lab || (s.duration_slots && s.duration_slots >= 2)),
-          isDeanLocked: isLocked,
-          lockedReason: isLocked ? (s.lock_reason || 'Dean-Locked Institutional Slot') : undefined,
-        };
+          is_practical: Boolean(s.is_practical ?? s.is_lab ?? false),
+          is_lab: Boolean(s.is_lab ?? false),
+          practicalSessionId: s.practical_session_id ?? undefined,
+          batch: s.batch ?? null,
+        } as BasicSciencePlacement & { batch?: string | null };
       });
 
+      const mergedPlacements = mergeConsecutiveLabPlacements(mappedPlacements);
       isDirtyRef.current = true;
-      setPlacements(mappedPlacements);
+      setPlacements(mergedPlacements);
+      setIsFinalized(false);
       setClashes([]);
       setHasRunClashCheck(false);
 
-      setToastMsg({
-        type: 'success',
-        text: `Successfully generated ${cycle} Cycle timetable with ${mappedPlacements.length} slots via OR-Tools CP-SAT! Click "Save Draft" to persist.`,
-      });
+      const firstUnscheduledReason = res.unscheduled_sessions?.find((session) => session.reason)?.reason;
+      setToastMsg(
+        res.is_complete
+          ? {
+              type: 'success',
+              text: `Successfully generated the complete ${cycle} Cycle timetable with ${mappedPlacements.length} slots. Click "Save Draft" to persist.`,
+            }
+          : {
+              type: 'info',
+              text: `Partial DRAFT: ${res.scheduled_session_count} of ${res.required_session_count} required sessions scheduled (${res.scheduled_hours}/${res.required_hours} hours); ${res.unscheduled_session_count} remain unscheduled.${firstUnscheduledReason ? ` ${firstUnscheduledReason}` : ''}`,
+            },
+      );
     } catch (err: any) {
       console.error('Failed to generate Basic Science timetable:', err);
       setToastMsg({
@@ -707,7 +702,8 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
       semester: selectedSemester,
       section: selectedSection,
       placements,
-      isLocked,
+      status: isFinalized ? 'FINALIZED' : 'DRAFT',
+      isFinalized,
     };
     try {
       await saveCycleTimetable(initiatedKey, data);
@@ -734,20 +730,84 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
     }
   };
 
-  // Lock Timetable
-  const handleLockTimetable = async () => {
+  // Clear All Timetable Slots for Selected Section
+  const handleRequestClearAll = () => {
+    if (isFinalized) {
+      setToastMsg({
+        type: 'error',
+        text: 'Cannot clear a finalized timetable. Click "Edit as Draft" first.',
+      });
+      return;
+    }
     if (!canPersistToBackend) {
       setToastMsg({
         type: 'error',
-        text: 'Cannot lock timetable: backend synchronization is pending or failed. Please retry sync first.',
+        text: 'Cannot clear timetable: backend synchronization is pending or failed. Please retry sync first.',
+      });
+      return;
+    }
+    setShowClearConfirm(true);
+  };
+
+  const handleConfirmClearAll = async () => {
+    if (isFinalized || !canPersistToBackend || isSaving) return;
+    const initiatedKey = timetableKey;
+
+    isDirtyRef.current = true;
+    setIsSaving(true);
+    const clearedData: CycleSectionTimetable = {
+      cycle,
+      academicYear: selectedAcademicYear,
+      studentYear: selectedStudentYear,
+      semester: selectedSemester,
+      section: selectedSection,
+      placements: [],
+      status: 'DRAFT',
+      isFinalized: false,
+    };
+    try {
+      await saveCycleTimetable(initiatedKey, clearedData);
+      if (!isMountedRef.current || activeScopeRef.current !== initiatedKey) {
+        return;
+      }
+      isDirtyRef.current = false;
+      setPlacements([]);
+      setClashes([]);
+      setHasRunClashCheck(false);
+      setShowClearConfirm(false);
+      setToastMsg({
+        type: 'success',
+        text: 'All timetable slots cleared successfully.',
+      });
+    } catch (err: any) {
+      console.error('Failed to clear Cycle timetable:', err);
+      if (isMountedRef.current && activeScopeRef.current === initiatedKey) {
+        setShowClearConfirm(false);
+        setToastMsg({
+          type: 'error',
+          text: `Failed to clear timetable slots: ${err?.message || 'Network/Server Error'}. Your existing placements have been preserved.`,
+        });
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setIsSaving(false);
+      }
+    }
+  };
+
+  // Finalize Timetable (DRAFT -> FINALIZED, no intermediate lock step)
+  const handleFinalizeTimetable = async () => {
+    if (!canPersistToBackend) {
+      setToastMsg({
+        type: 'error',
+        text: 'Cannot finalize timetable: backend synchronization is pending or failed. Please retry sync first.',
       });
       return;
     }
     if (clashes.length > 0) {
-      alert(`Cannot lock timetable while ${clashes.length} active conflict(s) exist. Please resolve all clashes first.`);
+      alert(`Cannot finalize timetable while ${clashes.length} active conflict(s) exist. Please resolve all clashes first.`);
       return;
     }
-    // Check clashes if not yet run
     if (!hasRunClashCheck) {
       handleCheckClashes();
       return;
@@ -764,7 +824,8 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
       semester: selectedSemester,
       section: selectedSection,
       placements,
-      isLocked: true,
+      status: 'FINALIZED',
+      isFinalized: true,
     };
     try {
       await saveCycleTimetable(initiatedKey, data);
@@ -772,18 +833,18 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
         return;
       }
       isDirtyRef.current = false;
-      lockCycleTimetable(initiatedKey);
-      setIsLocked(true);
+      finalizeCycleTimetable(initiatedKey);
+      setIsFinalized(true);
       setToastMsg({
         type: 'success',
-        text: `Timetable for ${cycle} Cycle (${initiatedSection}) is finalized and locked. Certified for publication.`,
+        text: `Timetable for ${cycle} Cycle (${initiatedSection}) is finalized and available for Dean verification.`,
       });
     } catch (err: any) {
-      console.error('Failed to lock Cycle timetable:', err);
+      console.error('Failed to finalize Cycle timetable:', err);
       if (isMountedRef.current && activeScopeRef.current === initiatedKey) {
         setToastMsg({
           type: 'error',
-          text: `Failed to lock timetable in Firestore: ${err?.message || 'Network/Server Error'}.`,
+          text: `Failed to finalize timetable in Firestore: ${err?.message || 'Network/Server Error'}.`,
         });
       }
     } finally {
@@ -793,14 +854,14 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
     }
   };
 
-  // Unlock Timetable
-  const handleUnlockTimetable = () => {
+  // Reopen Timetable to DRAFT for edits/regeneration
+  const handleReopenDraft = () => {
     isDirtyRef.current = true;
-    unlockCycleTimetable(timetableKey);
-    setIsLocked(false);
+    reopenCycleTimetable(timetableKey);
+    setIsFinalized(false);
     setToastMsg({
       type: 'info',
-      text: `Timetable unlocked for administrative edits.`,
+      text: `Timetable reopened in Draft mode for edits.`,
     });
   };
 
@@ -870,12 +931,12 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
               </span>
               <span
                 className={`px-2 py-0.5 rounded text-[10px] font-mono font-semibold uppercase tracking-wider ${
-                  isLocked
+                  isFinalized
                     ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
                     : 'bg-amber-100 text-amber-900 border border-amber-300'
                 }`}
               >
-                {isLocked ? 'Locked & Finalized' : 'Draft (Editable)'}
+                {isFinalized ? 'Finalized' : 'Draft (Editable)'}
               </span>
               <span className="px-2 py-0.5 rounded text-[10px] font-mono font-semibold uppercase tracking-wider bg-primary-subtle text-primary">
                 {cycle} Cycle
@@ -885,7 +946,7 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
               {cycle} Cycle Timetable Editor
             </h2>
             <p className="text-xs text-ink-muted mt-0.5">
-              Standard VTU 7-period grid with predefined Tea Break, Lunch Break, and Leisure slots. Dean-locked periods appear automatically.
+              Standard VTU 7-period grid with predefined Tea Break, Lunch Break, and Leisure slots. Generate, validate, and finalize timetables independently.
             </p>
           </div>
 
@@ -904,13 +965,13 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
             <button
               type="button"
               onClick={handleGenerateTimetable}
-              disabled={isLocked || isGenerating}
+              disabled={isGenerating}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border transition-colors shadow-crisp-sm ${
-                isLocked || isGenerating
+                isGenerating
                   ? 'bg-canvas-muted text-ink-light border-border-beige cursor-not-allowed'
                   : 'bg-primary-subtle hover:bg-primary-subtle/80 text-primary border-primary'
               }`}
-              title="Automatically generate schedule respecting Dean slots and constraints"
+              title="Automatically generate or regenerate schedule respecting constraints"
             >
               {isGenerating ? (
                 <Loader2 className="w-3.5 h-3.5 text-primary animate-spin" />
@@ -933,9 +994,9 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
             <button
               type="button"
               onClick={handleSaveDraft}
-              disabled={isLocked || isSaving || !canPersistToBackend}
+              disabled={isFinalized || isSaving || !canPersistToBackend}
               className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border transition-colors shadow-crisp-sm ${
-                isLocked || isSaving || !canPersistToBackend
+                isFinalized || isSaving || !canPersistToBackend
                   ? 'bg-canvas-muted text-ink-light border-border-beige cursor-not-allowed'
                   : 'bg-canvas-paper hover:bg-canvas text-primary border-primary hover:border-primary-hover'
               }`}
@@ -948,30 +1009,44 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
               <span>{isSaving ? 'Saving Draft...' : 'Save Draft'}</span>
             </button>
 
-            {isLocked ? (
+            {isFinalized ? (
               <button
                 type="button"
-                onClick={handleUnlockTimetable}
+                onClick={handleReopenDraft}
                 className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded bg-amber-600 hover:bg-amber-700 text-white transition-colors shadow-crisp-sm"
               >
-                <Unlock className="w-3.5 h-3.5" />
-                <span>Unlock for Editing</span>
+                <span>Edit as Draft</span>
               </button>
             ) : (
               <button
                 type="button"
-                onClick={handleLockTimetable}
+                onClick={handleFinalizeTimetable}
                 disabled={isSaving || !canPersistToBackend}
                 className={`inline-flex items-center gap-1.5 px-3.5 py-1.5 text-xs font-semibold rounded transition-colors shadow-crisp-sm ${
                   isSaving || !canPersistToBackend
                     ? 'bg-canvas-muted text-ink-light border border-border-beige cursor-not-allowed'
-                    : 'bg-primary hover:bg-primary-hover text-white'
+                    : 'bg-emerald-700 hover:bg-emerald-800 text-white shadow-crisp'
                 }`}
               >
-                <Lock className="w-3.5 h-3.5" />
-                <span>Lock &amp; Finalize</span>
+                <CheckCircle2 className="w-3.5 h-3.5" />
+                <span>Finalize Timetable</span>
               </button>
             )}
+
+            <button
+              type="button"
+              onClick={handleRequestClearAll}
+              disabled={isSaving || isGenerating || !canPersistToBackend}
+              className={`inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded border transition-colors shadow-crisp-sm ${
+                isFinalized || isSaving || isGenerating || !canPersistToBackend
+                  ? 'bg-canvas-muted text-ink-light border-border-beige cursor-not-allowed'
+                  : 'bg-rose-50 hover:bg-rose-100 text-rose-700 border-rose-300'
+              }`}
+              title={isFinalized ? 'Reopen draft before clearing' : 'Clear all timetable slots for this section'}
+            >
+              <Trash2 className="w-3.5 h-3.5" />
+              <span>Clear All</span>
+            </button>
 
             <DownloadPdfButton
               targetRef={printableTimetableRef}
@@ -1114,17 +1189,17 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
         </div>
       )}
 
-      {/* Locked Notice Banner */}
-      {isLocked && (
+      {/* Finalized Notice Banner */}
+      {isFinalized && (
         <div className="p-3.5 bg-emerald-50 border border-emerald-300 rounded-card flex items-center justify-between text-xs text-emerald-950">
           <div className="flex items-center gap-2">
-            <Lock className="w-4 h-4 text-emerald-700 flex-shrink-0" />
+            <CheckCircle2 className="w-4 h-4 text-emerald-700 flex-shrink-0" />
             <span className="font-semibold">
-              This timetable is LOCKED by Basic Science Coordinator. Grid slots are read-only.
+              This timetable is FINALIZED and available for Dean institutional verification.
             </span>
           </div>
           <span className="text-[11px] font-mono text-emerald-800">
-            Click "Unlock for Editing" to make adjustments.
+            Click "Edit as Draft" or regenerate to revise.
           </span>
         </div>
       )}
@@ -1155,10 +1230,10 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
             {availableSubjects.map((sub) => (
               <div
                 key={sub.id}
-                draggable={!isLocked}
+                draggable={!isFinalized}
                 onDragStart={(e) => handleTrayDragStart(e, sub)}
                 className={`p-2 rounded bg-canvas-paper border border-border-beige text-xs flex items-center gap-2 shadow-crisp-sm transition-all select-none ${
-                  isLocked
+                  isFinalized
                     ? 'opacity-60 cursor-not-allowed'
                     : 'cursor-grab hover:border-primary hover:shadow-crisp active:cursor-grabbing hover:bg-canvas'
                 }`}
@@ -1262,8 +1337,8 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
               {DAYS.map((day) => {
                 const dayPlacements = placements.filter((p) => p.day === day);
 
-                const getPlacementAt = (period: number) => {
-                  return dayPlacements.find((p) => p.startPeriod === period);
+                const getPlacementsAt = (period: number) => {
+                  return dayPlacements.filter((p) => p.startPeriod === period);
                 };
 
                 const isCoveredByPrevious = (period: number) => {
@@ -1273,97 +1348,115 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
                 };
 
                 const renderPeriodCell = (period: number) => {
-                  if (isCoveredByPrevious(period)) {
+                  const cellPlacements = getPlacementsAt(period);
+                  if (cellPlacements.length === 0 && isCoveredByPrevious(period)) {
                     return null;
                   }
 
-                  const placement = getPlacementAt(period);
                   const cellKey = `${day}-${period}`;
                   const isHovered = dragOverCell === cellKey;
 
-                  if (placement) {
-                    const clashing = isClashingPlacement(placement.id);
-                    const colSpan = placement.duration || 1;
-                    const isDeanSlot = placement.isDeanLocked;
+                  if (cellPlacements.length > 0) {
+                    const batches = cellPlacements.map((p) => String((p as any).batch || 'WHOLE_SECTION').toUpperCase());
+                    const hasDuplicateConflict =
+                      cellPlacements.length > 1 &&
+                      (batches.includes('WHOLE_SECTION') || new Set(batches).size !== batches.length);
+                    const colSpan = Math.max(...cellPlacements.map((p) => p.duration || 1));
 
                     return (
                       <td
-                        key={period}
+                        key={cellKey}
                         colSpan={colSpan}
-                        className={`p-1 border border-black align-top bg-white transition-colors ${
-                          clashing ? 'bg-rose-50' : 'bg-white'
+                        className={`p-1 border border-black align-top transition-colors ${
+                          hasDuplicateConflict || cellPlacements.some((p) => isClashingPlacement(p.id))
+                            ? 'bg-rose-50'
+                            : 'bg-white'
                         }`}
                       >
-                        <div
-                          draggable={!isLocked && !isDeanSlot}
-                          onDragStart={(e) => handlePlacementDragStart(e, placement)}
-                          className={`group relative p-1.5 rounded border transition-all h-full min-h-[54px] flex flex-col justify-between ${
-                            isDeanSlot
-                              ? 'border-amber-400 bg-amber-50/60 text-amber-950 shadow-xs cursor-not-allowed'
-                              : clashing
-                              ? 'border-rose-600 bg-rose-50 text-rose-950 shadow-crisp'
-                              : 'border-neutral-300 bg-white hover:border-[#993366] text-black shadow-xs'
-                          } ${isLocked || isDeanSlot ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'}`}
-                          title={
-                            isDeanSlot
-                              ? `Dean-Locked Institutional Slot (Read-Only):\n${placement.subjectName}\nFaculty: ${placement.facultyName}${placement.room && placement.room !== 'Campus' ? `\nVenue: ${placement.room}` : ''}`
-                              : `Draggable Subject Slot:\n${placement.subjectName}\nFaculty: ${placement.facultyName}${placement.room && placement.room !== 'AB-101' && placement.room !== 'AB-103' && !placement.room.toLowerCase().includes('provisional') ? `\nVenue: ${placement.room}` : ''}`
-                          }
-                        >
-                          {/* Top Row: Subject Code + Delete Button / Lock Icon */}
-                          <div className="flex items-center justify-between gap-1">
-                            <span className="font-mono font-bold text-[#4A1525] text-xs flex items-center gap-1">
-                              {placement.subjectCode || placement.subjectName}
-                              {isDeanSlot && (
-                                <span className="text-[9px] px-1 py-0.2 rounded bg-amber-200 text-amber-900 font-mono font-bold uppercase tracking-wider flex items-center gap-0.5">
-                                  <Lock className="w-2.5 h-2.5" /> Dean
-                                </span>
-                              )}
-                            </span>
-                            {!isLocked && !isDeanSlot && (
-                              <button
-                                type="button"
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  handleRemovePlacement(placement.id);
-                                }}
-                                className="opacity-0 group-hover:opacity-100 p-0.5 text-neutral-400 hover:text-rose-600 rounded transition-opacity"
-                                title="Remove placement"
+                        {hasDuplicateConflict && (
+                          <div className="mb-1 px-1.5 py-0.5 rounded bg-rose-600 text-white text-[9px] font-bold">
+                            Slot Conflict: {cellPlacements.length} overlapping entries
+                          </div>
+                        )}
+                        <div className="space-y-1">
+                          {cellPlacements.map((placement) => {
+                            const clashing = isClashingPlacement(placement.id) || hasDuplicateConflict;
+                            const batchTag = (placement as any).batch;
+                            const isMultiPeriod = (placement.duration || 1) >= 2;
+                            return (
+                              <div
+                                key={placement.id}
+                                draggable={!isFinalized}
+                                onDragStart={(e) => handlePlacementDragStart(e, placement)}
+                                className={`group relative p-1.5 rounded border transition-all min-h-[54px] flex flex-col justify-between ${
+                                  isMultiPeriod ? 'items-center text-center bg-primary-subtle/20' : ''
+                                } ${
+                                  clashing
+                                    ? 'border-rose-600 bg-rose-50 text-rose-950 shadow-crisp'
+                                    : isMultiPeriod
+                                    ? 'border-[#993366]/40 hover:border-[#993366] text-black shadow-xs'
+                                    : 'border-neutral-300 bg-white hover:border-[#993366] text-black shadow-xs'
+                                } ${isFinalized ? 'cursor-default' : 'cursor-grab active:cursor-grabbing'}`}
+                                title={`Draggable Subject Slot:\n${placement.subjectName}\nFaculty: ${placement.facultyName}${placement.room && placement.room !== 'AB-101' && placement.room !== 'AB-103' && !placement.room.toLowerCase().includes('provisional') ? `\nVenue: ${placement.room}` : ''}`}
                               >
-                                <Trash2 className="w-3 h-3" />
-                              </button>
-                            )}
-                          </div>
+                                <div className={`w-full flex items-center gap-1 ${isMultiPeriod ? 'justify-center relative' : 'justify-between'}`}>
+                                  <span className="font-mono font-bold text-[#4A1525] text-xs flex items-center gap-1 flex-wrap justify-center">
+                                    {placement.subjectCode || placement.subjectName}
+                                    {batchTag && (
+                                      <span className="text-[9px] px-1 rounded bg-neutral-100 text-neutral-700 font-semibold">
+                                        {batchTag}
+                                      </span>
+                                    )}
+                                    {isMultiPeriod && (
+                                      <span className="text-[9px] px-1.5 rounded bg-[#993366]/10 text-[#4A1525] font-semibold border border-[#993366]/25">
+                                        {placement.duration}P Lab
+                                      </span>
+                                    )}
+                                  </span>
+                                  {!isFinalized && (
+                                    <button
+                                      type="button"
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        handleRemovePlacement(placement.id);
+                                      }}
+                                      className={`opacity-0 group-hover:opacity-100 p-0.5 text-neutral-400 hover:text-rose-600 rounded transition-opacity ${isMultiPeriod ? 'absolute right-0 top-0' : ''}`}
+                                      title="Remove placement"
+                                    >
+                                      <Trash2 className="w-3 h-3" />
+                                    </button>
+                                  )}
+                                </div>
 
-                          {/* Middle: Subject Name */}
-                          <div
-                            className="text-[10px] font-medium text-black leading-tight line-clamp-2 my-0.5"
-                            title={placement.subjectName}
-                          >
-                            {placement.subjectName}
-                          </div>
+                                <div
+                                  className="text-[10px] font-medium text-black leading-tight line-clamp-2 my-0.5"
+                                  title={placement.subjectName}
+                                >
+                                  {placement.subjectName}
+                                </div>
 
-                          {/* Bottom: Faculty & Venue */}
-                          <div className="flex items-center justify-between text-[9px] text-neutral-700 font-mono pt-0.5 border-t border-neutral-200 mt-0.5">
-                            <span
-                              className="truncate font-semibold text-black max-w-[70px]"
-                              title={placement.facultyName}
-                            >
-                              {placement.facultyName}
-                            </span>
-                            {placement.room && placement.room.trim() && placement.room !== 'AB-101' && placement.room !== 'AB-103' && !placement.room.toLowerCase().includes('provisional') && (
-                              <span className="text-[8px] px-1 py-0.2 rounded bg-neutral-100 text-neutral-600 ml-0.5 truncate max-w-[65px]">
-                                {placement.room}
-                              </span>
-                            )}
-                          </div>
+                                <div className={`w-full flex items-center text-[9px] text-neutral-700 font-mono pt-0.5 border-t border-neutral-200 mt-0.5 ${isMultiPeriod ? 'justify-center gap-1.5 flex-wrap' : 'justify-between'}`}>
+                                  <span
+                                    className={`truncate font-semibold text-black ${isMultiPeriod ? 'max-w-[160px]' : 'max-w-[70px]'}`}
+                                    title={placement.facultyName}
+                                  >
+                                    {placement.facultyName}
+                                  </span>
+                                  {placement.room && placement.room.trim() && placement.room !== 'AB-101' && placement.room !== 'AB-103' && !placement.room.toLowerCase().includes('provisional') && (
+                                    <span className={`text-[8px] px-1 py-0.2 rounded bg-neutral-100 text-neutral-600 ml-0.5 truncate ${isMultiPeriod ? 'max-w-[120px]' : 'max-w-[65px]'}`}>
+                                      {placement.room}
+                                    </span>
+                                  )}
+                                </div>
 
-                          {/* Clash badge */}
-                          {clashing && (
-                            <div className="absolute top-1 right-1 px-1.5 py-0.2 rounded bg-rose-600 text-white font-mono text-[8px] font-bold flex items-center gap-0.5 shadow-sm">
-                              <span>⚠️ Clash</span>
-                            </div>
-                          )}
+                                {isClashingPlacement(placement.id) && (
+                                  <div className="absolute top-1 right-1 px-1.5 py-0.2 rounded bg-rose-600 text-white font-mono text-[8px] font-bold flex items-center gap-0.5 shadow-sm">
+                                    <span>⚠️ Clash</span>
+                                  </div>
+                                )}
+                              </div>
+                            );
+                          })}
                         </div>
                       </td>
                     );
@@ -1375,22 +1468,22 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
                       key={period}
                       onDragOver={(e) => {
                         e.preventDefault();
-                        if (!isLocked) setDragOverCell(cellKey);
+                        if (!isFinalized) setDragOverCell(cellKey);
                       }}
                       onDragLeave={() => setDragOverCell(null)}
                       onDrop={(e) => handleCellDrop(e, day, period)}
                       className={`p-1 border border-black align-middle text-center bg-white transition-all h-[58px] ${
-                        isHovered && !isLocked ? 'bg-pink-50' : 'bg-white'
+                        isHovered && !isFinalized ? 'bg-pink-50' : 'bg-white'
                       }`}
                     >
                       <div
                         className={`w-full h-full min-h-[50px] rounded border border-dashed flex flex-col items-center justify-center text-[10px] p-0.5 ${
-                          isHovered && !isLocked
+                          isHovered && !isFinalized
                             ? 'border-[#993366] bg-[#EFCDDE]/30 text-[#4A1525]'
                             : 'border-neutral-300 text-neutral-400'
                         }`}
                       >
-                        {isHovered && !isLocked ? (
+                        {isHovered && !isFinalized ? (
                           <span className="font-semibold text-[#4A1525] text-[9px]">Drop to Assign</span>
                         ) : (
                           <span className="opacity-40 font-mono text-xs">—</span>
@@ -1700,6 +1793,13 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
         departmentId="dept_basic_science"
         departmentCode={cycle.toUpperCase()}
         onConstraintsChanged={() => {}}
+      />
+      <ClearTimetableConfirmModal
+        isOpen={showClearConfirm}
+        isClearing={isSaving}
+        sectionLabel={`${cycle} Cycle (${selectedSection})`}
+        onCancel={() => setShowClearConfirm(false)}
+        onConfirm={() => void handleConfirmClearAll()}
       />
     </div>
   );

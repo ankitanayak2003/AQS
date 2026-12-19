@@ -31,6 +31,7 @@ from app.models.entities import (
 from app.core.dependencies import (
     AuthContext,
     check_department_access,
+    require_admin_only,
 )
 from tests.mock_firestore import MockFirestoreClient
 from app.core.firebase import firebase_manager
@@ -233,15 +234,15 @@ def test_faculty_preference_validation():
 # ==============================================================================
 
 def test_user_roles_and_administrative_hierarchy():
-    """Verifies new roles and administrative authority."""
+    """Verifies roles and administrative authority (Dean limited to Classrooms & Labs)."""
     dean_ctx = AuthContext(
         uid="dean_01",
         email="dean@college.edu",
         role=UserRole.DEAN,
     )
     assert dean_ctx.is_dean is True
-    assert dean_ctx.is_admin is True
-    assert dean_ctx.is_coordinator is True
+    assert dean_ctx.is_admin is False
+    assert dean_ctx.is_coordinator is False
 
     principal_ctx = AuthContext(
         uid="principal_01",
@@ -418,7 +419,7 @@ def test_dean_locked_allotment_preservation():
             "credits": 4,
         })
 
-        # Create locked allotment
+        # Create allotment even if historical is_locked flag was set; no lock blocking remains
         alt = await alt_repo.create("alt_locked_01", {
             "academic_year": "2026-2027",
             "semester": 1,
@@ -430,28 +431,17 @@ def test_dean_locked_allotment_preservation():
             "is_locked": True,
             "locked_by": "dean_01",
         })
-        assert alt["is_locked"] is True
+        assert alt["section"] == "A"
 
-        # Non-administrative coordinator attempt to update fails
-        with pytest.raises(RelationshipValidationError) as exc_update:
-            await alt_repo.update("alt_locked_01", {"section": "B"}, override_lock=False)
-        assert "locked by the Dean" in str(exc_update.value)
-
-        # Non-administrative coordinator attempt to delete fails
-        with pytest.raises(RelationshipValidationError) as exc_del:
-            await alt_repo.delete("alt_locked_01", override_lock=False)
-        assert "locked by the Dean" in str(exc_del.value)
-
-        # Dean/Admin override succeeds
-        updated = await alt_repo.update("alt_locked_01", {"section": "B"}, override_lock=True)
+        # Coordinator/repository updates and deletes without lock restriction
+        updated = await alt_repo.update("alt_locked_01", {"section": "B"})
         assert updated["section"] == "B"
 
-        # Dean unlocks allotment
-        unlocked = await alt_repo.unlock_allotment("alt_locked_01")
-        assert unlocked["is_locked"] is False
+        updated2 = await alt_repo.update("alt_locked_01", {"section": "C"})
+        assert updated2["section"] == "C"
 
-        # Now regular update succeeds
-        await alt_repo.update("alt_locked_01", {"section": "C"}, override_lock=False)
+        deleted = await alt_repo.delete("alt_locked_01")
+        assert deleted is True
 
     sync_runner(lock_flow())
 
@@ -648,12 +638,13 @@ def test_preferences_router_handlers():
 
 
 def test_allotments_router_handlers_with_dean_lock():
-    """Validates allotment router lock enforcement and Dean override directly with AuthContext."""
+    """Validates allotment router CRUD without obsolete locking dependencies and enforces Dean read-only."""
+    from app.core.dependencies import require_coordinator_or_admin
     from app.routers.allotments import (
         create_allotment,
         update_allotment,
         delete_allotment,
-        unlock_allotment,
+        router as allotments_router,
     )
     from app.schemas.entities import AllotmentCreate, AllotmentUpdate
 
@@ -681,8 +672,12 @@ def test_allotments_router_handlers_with_dean_lock():
         coord_ctx = AuthContext(uid="coord_01", email="c@college.edu", role=UserRole.DEPARTMENT_COORDINATOR, department_id="dept_cse")
         dean_ctx = AuthContext(uid="dean_01", email="dean@college.edu", role=UserRole.DEAN, department_id=None)
 
-        # 1. Non-Dean attempts to create locked allotment -> raises HTTPException 403
-        locked_payload = AllotmentCreate(
+        # 1. Obsolete /lock and /unlock routes do not exist
+        paths = [getattr(r, "path", "") for r in allotments_router.routes]
+        assert not any(p.endswith("/lock") or p.endswith("/unlock") for p in paths)
+
+        # 2. Coordinator creates allotment directly without locking
+        payload = AllotmentCreate(
             id="alt_locked_test",
             academic_year="2026-2027",
             semester=6,
@@ -691,31 +686,21 @@ def test_allotments_router_handlers_with_dean_lock():
             faculty_id="fac_dean_test",
             section="A",
             weekly_hours_allocated=4,
-            is_locked=True,
+            is_locked=False,
         )
-        with pytest.raises(HTTPException) as exc_info:
-            await create_allotment(locked_payload, auth_ctx=coord_ctx)
-        assert exc_info.value.status_code == 403
+        created = await create_allotment(payload, auth_ctx=coord_ctx)
+        assert created["is_locked"] is False
 
-        # 2. Dean creates locked allotment -> succeeds
-        created = await create_allotment(locked_payload, auth_ctx=dean_ctx)
-        assert created["is_locked"] is True
-        assert created["locked_by"] == "dean_01"
-
-        # 3. Coordinator attempts to update -> blocked by lock
-        with pytest.raises(RelationshipValidationError):
-            await update_allotment("alt_locked_test", AllotmentUpdate(section="B"), auth_ctx=coord_ctx)
-
-        # 4. Coordinator attempts to delete -> blocked by lock
-        with pytest.raises(RelationshipValidationError):
-            await delete_allotment("alt_locked_test", auth_ctx=coord_ctx)
-
-        # 5. Dean can unlock
-        unlocked = await unlock_allotment("alt_locked_test", auth_ctx=dean_ctx)
-        assert unlocked["is_locked"] is False
-
-        # 6. Coordinator can now update unlocked allotment
+        # 3. Coordinator updates allotment directly without unlock step
         updated = await update_allotment("alt_locked_test", AllotmentUpdate(section="C"), auth_ctx=coord_ctx)
         assert updated["section"] == "C"
+
+        # 4. Dean cannot mutate allotments
+        with pytest.raises(HTTPException) as exc_dean:
+            require_coordinator_or_admin(dean_ctx)
+        assert exc_dean.value.status_code == 403
+
+        # 5. Coordinator deletes allotment cleanly
+        await delete_allotment("alt_locked_test", auth_ctx=coord_ctx)
 
     sync_runner(allotment_router_flow())

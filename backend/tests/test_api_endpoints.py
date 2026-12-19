@@ -176,9 +176,16 @@ def test_allotment_relationship_validation_api(client: TestClient):
 
 
 def test_rooms_and_labs_endpoints(client: TestClient):
+    # Coordinator is forbidden from creating institutional rooms (Dean/Admin only)
     set_auth_context(role=UserRole.DEPARTMENT_COORDINATOR, department_id="dept_cse")
+    res_room_forbidden = client.post(
+        "/api/v1/rooms/",
+        json={"id": "room_lh101", "name": "LH 101", "capacity": 65},
+    )
+    assert res_room_forbidden.status_code == 403
 
-    # Create room
+    # Dean creates institutional room
+    set_auth_context(role=UserRole.DEAN, department_id=None, uid="usr_dean_1", email="dean@college.edu")
     res_room = client.post(
         "/api/v1/rooms/",
         json={"id": "room_lh101", "name": "LH 101", "capacity": 65},
@@ -186,7 +193,23 @@ def test_rooms_and_labs_endpoints(client: TestClient):
     assert res_room.status_code == 201
     assert res_room.json()["id"] == "room_lh101"
 
-    # Create lab
+    # Coordinator is forbidden from creating institutional labs (Dean/Admin only)
+    set_auth_context(role=UserRole.DEPARTMENT_COORDINATOR, department_id="dept_cse")
+    res_lab_forbidden = client.post(
+        "/api/v1/labs/",
+        json={
+            "id": "lab_iot_01",
+            "name": "IoT Research Lab",
+            "lab_type": "IOT_LAB",
+            "capacity": 30,
+            "workstations_count": 30,
+            "department_id": "dept_cse",
+        },
+    )
+    assert res_lab_forbidden.status_code == 403
+
+    # Dean creates institutional lab
+    set_auth_context(role=UserRole.DEAN, department_id=None, uid="usr_dean_1", email="dean@college.edu")
     res_lab = client.post(
         "/api/v1/labs/",
         json={

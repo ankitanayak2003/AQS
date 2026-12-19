@@ -7,7 +7,7 @@
 export function resolveApiBaseUrl(envUrl?: string): string {
   const configured = (envUrl ?? import.meta.env?.VITE_API_BASE_URL ?? '').trim();
   if (!configured) {
-    return 'http://127.0.0.1:8001/api/v1';
+    return typeof window !== 'undefined' ? '/api/v1' : 'http://127.0.0.1:8001/api/v1';
   }
   const clean = configured.replace(/\/+$/, '');
   return clean.endsWith('/api/v1') ? clean : `${clean}/api/v1`;
@@ -23,6 +23,34 @@ export interface ApiFetchOptions extends RequestInit {
   role?: string;
   bypassCache?: boolean;
   _isRetry?: boolean;
+  timeoutMs?: number;
+}
+
+export interface TimetableGenerationResponse {
+  status: string;
+  timetable_id: string;
+  slots_generated: number;
+  slots: Array<Record<string, unknown>>;
+  is_complete: boolean;
+  required_session_count: number;
+  scheduled_session_count: number;
+  unscheduled_session_count: number;
+  required_hours: number;
+  scheduled_hours: number;
+  unscheduled_sessions: Array<{
+    subject_id?: string;
+    subject_name?: string;
+    section?: string;
+    required_duration?: number;
+    batch?: string | null;
+    event_id?: string | null;
+    reason: string;
+  }>;
+  unscheduled_reasons: string[];
+  solver_status?: string | null;
+  generation_diagnostics: Record<string, unknown>;
+  diagnostics?: { reason?: string; [key: string]: unknown } | null;
+  validation_messages: string[];
 }
 
 // ---------------------------------------------------------------------
@@ -76,17 +104,32 @@ export function clearClientCache() {
   inFlightRequests.clear();
 }
 
+export function getClientCacheTtlForEndpoint(endpoint: string): number {
+  const ep = endpoint.toLowerCase();
+  if (ep.includes('/departments') || ep.includes('/rooms') || ep.includes('/labs') || ep.includes('/sections')) {
+    return 60_000;
+  }
+  if (ep.includes('/subjects') || ep.includes('/fixed-classrooms')) {
+    return 45_000;
+  }
+  if (ep.includes('/timetables') || ep.includes('/timetable-slots') || ep.includes('/workload-records') || ep.includes('/preferences')) {
+    return 15_000;
+  }
+  return DEFAULT_CLIENT_CACHE_TTL_MS;
+}
+
 function getInvalidationPatternsForEndpoint(endpoint: string): string[] {
   const ep = endpoint.toLowerCase();
-  if (ep.includes('/faculty')) return ['/faculty', '/workload-records'];
-  if (ep.includes('/subjects')) return ['/subjects', '/allotments'];
-  if (ep.includes('/allotments')) return ['/allotments', '/workload-records', '/timetables'];
-  if (ep.includes('/timetables') || ep.includes('/timetable-slots')) return ['/timetables', '/timetable-slots'];
-  if (ep.includes('/rooms')) return ['/rooms'];
-  if (ep.includes('/labs')) return ['/labs'];
-  if (ep.includes('/fixed-classrooms')) return ['/fixed-classrooms'];
-  if (ep.includes('/preferences')) return ['/preferences'];
-  if (ep.includes('/departments')) return ['/departments'];
+  if (ep.includes('/faculty')) return ['/faculty', '/workload-records', '/allotments', '/timetables', '/dean-verification'];
+  if (ep.includes('/subjects')) return ['/subjects', '/allotments', '/timetables', '/dean-verification'];
+  if (ep.includes('/allotments')) return ['/allotments', '/workload-records', '/timetables', '/dean-verification'];
+  if (ep.includes('/timetables') || ep.includes('/timetable-slots')) return ['/timetables', '/timetable-slots', '/workload-records', '/dean-verification'];
+  if (ep.includes('/rooms')) return ['/rooms', '/dean-verification'];
+  if (ep.includes('/labs')) return ['/labs', '/dean-verification'];
+  if (ep.includes('/fixed-classrooms')) return ['/fixed-classrooms', '/dean-verification'];
+  if (ep.includes('/sections')) return ['/sections'];
+  if (ep.includes('/preferences')) return ['/preferences', '/constraints'];
+  if (ep.includes('/departments')) return ['/departments', '/dean-verification'];
   if (ep.includes('/constraints')) return ['/constraints'];
   return [];
 }
@@ -179,10 +222,45 @@ async function rawFetch<T>(endpoint: string, options: ApiFetchOptions = {}): Pro
     }
   }
 
-  const response = await fetch(url, {
-    ...options,
-    headers,
-  });
+  let timeoutId: ReturnType<typeof setTimeout> | undefined;
+  let controller: AbortController | undefined;
+  let timedOut = false;
+
+  if (options.timeoutMs && options.timeoutMs > 0) {
+    controller = new AbortController();
+    if (options.signal) {
+      if (options.signal.aborted) {
+        controller.abort();
+      } else {
+        options.signal.addEventListener('abort', () => controller?.abort(), { once: true });
+      }
+    }
+    timeoutId = setTimeout(() => {
+      timedOut = true;
+      controller?.abort();
+    }, options.timeoutMs);
+  }
+
+  let response: Response;
+  try {
+    response = await fetch(url, {
+      ...options,
+      headers,
+      signal: controller ? controller.signal : options.signal,
+    });
+  } catch (err: any) {
+    if (timedOut || (err?.name === 'AbortError' && options.timeoutMs)) {
+      const secs = Math.round((options.timeoutMs || 90000) / 1000);
+      throw new Error(
+        `Timetable generation timed out after ${secs} seconds. The server may still be finishing; please check before retrying.`
+      );
+    }
+    throw err;
+  } finally {
+    if (timeoutId !== undefined) {
+      clearTimeout(timeoutId);
+    }
+  }
 
   if (!response.ok) {
     if (response.status === 401) {
@@ -273,9 +351,10 @@ export async function apiRequest<T>(endpoint: string, options: ApiFetchOptions =
     try {
       const data = await rawFetch<T>(endpoint, options);
       if (!options.bypassCache) {
+        const domainTtl = getClientCacheTtlForEndpoint(endpoint);
         clientCache.set(cacheKey, {
           data,
-          expiresAt: Date.now() + DEFAULT_CLIENT_CACHE_TTL_MS,
+          expiresAt: Date.now() + domainTtl,
         });
       }
       return data;
@@ -293,15 +372,23 @@ export async function apiRequest<T>(endpoint: string, options: ApiFetchOptions =
 // =====================================================================
 
 export interface TimetableDraftPlacement {
+  id?: string;
   day: string;
   start_period: number;
   duration?: number;
+  subject_id?: string;
   subject_code?: string;
   subject_name?: string;
+  subject_title?: string;
+  faculty_id?: string;
+  co_faculty_ids?: string[];
   faculty_name?: string;
   room?: string;
+  room_id?: string;
+  lab_id?: string;
   is_locked?: boolean;
   is_practical?: boolean;
+  is_lab?: boolean;
   batch?: string;
   lock_reason?: string;
 }
@@ -336,10 +423,11 @@ export const aqsApi = {
   },
 
   // Faculty
-  getFaculty: (departmentId?: string, limit: number = 500) => {
+  getFaculty: (departmentId?: string, limit: number = 500, includeCrossDepartment: boolean = false) => {
     const params = new URLSearchParams();
     if (departmentId) params.append('department_id', departmentId);
     if (limit) params.append('limit', limit.toString());
+    if (includeCrossDepartment) params.append('include_cross_department', 'true');
     const q = params.toString() ? `?${params.toString()}` : '';
     return apiRequest<any[]>(`/faculty${q}`, { role: 'admin' });
   },
@@ -494,19 +582,6 @@ export const aqsApi = {
       role,
     }),
 
-  lockAllotment: (id: string, reason?: string) =>
-    apiRequest<any>(`/allotments/${id}/lock`, {
-      method: 'POST',
-      body: JSON.stringify({ reason }),
-      role: 'dean',
-    }),
-
-  unlockAllotment: (id: string) =>
-    apiRequest<any>(`/allotments/${id}/unlock`, {
-      method: 'POST',
-      role: 'dean',
-    }),
-
   // Workload Records
   getWorkloadRecords: (academicYear?: string, facultyId?: string) => {
     const query = new URLSearchParams();
@@ -517,22 +592,47 @@ export const aqsApi = {
   },
 
   // Preferences
-  getPreferences: (departmentId?: string) => {
-    const q = departmentId ? `?department_id=${encodeURIComponent(departmentId)}` : '';
-    return apiRequest<any[]>(`/preferences${q}`, { role: 'admin' });
+  getPreferences: (departmentId?: string, academicYear?: string, semester?: number) => {
+    const params = new URLSearchParams();
+    if (departmentId) params.append('department_id', departmentId);
+    if (academicYear) params.append('academic_year', academicYear);
+    if (semester !== undefined) params.append('semester', String(semester));
+    const q = params.toString() ? `?${params.toString()}` : '';
+    return apiRequest<any[]>(`/preferences${q}`, { role: 'hod' });
   },
-  submitPreferences: (payload: any) =>
+  getMyPreferences: (academicYear?: string, semester?: number) => {
+    const params = new URLSearchParams();
+    if (academicYear) params.append('academic_year', academicYear);
+    if (semester !== undefined) params.append('semester', String(semester));
+    const q = params.toString() ? `?${params.toString()}` : '';
+    return apiRequest<any | null>(`/preferences/my${q}`, { role: 'faculty' });
+  },
+  submitPreferences: (payload: {
+    department_id: string;
+    academic_year: string;
+    semester: number;
+    preferences: Array<{ subject_id: string; preference_rank: number }>;
+  }) =>
     apiRequest<any>('/preferences/submit', {
       method: 'POST',
       body: JSON.stringify(payload),
       role: 'faculty',
     }),
-  reviewPreference: (id: string, payload: { status: string; hod_comments?: string }) =>
+  reviewPreference: (
+    id: string,
+    payload: {
+      status: string;
+      hod_comments?: string;
+      hod_modified_preferences?: Array<{ subject_id: string; preference_rank: number }>;
+    }
+  ) =>
     apiRequest<any>(`/preferences/${id}/hod-review`, {
       method: 'PUT',
       body: JSON.stringify(payload),
       role: 'hod',
     }),
+  getPreferenceHistory: (id: string) =>
+    apiRequest<any>(`/preferences/${id}/history`, { role: 'faculty' }),
   finalizePreference: (id: string, finalizedBy?: string) =>
     apiRequest<any>(`/preferences/${id}/finalize`, {
       method: 'POST',
@@ -551,6 +651,19 @@ export const aqsApi = {
     if (studentYear) params.append('student_year', studentYear);
     const q = params.toString() ? `?${params.toString()}` : '';
     return apiRequest<any[]>(`/sections${q}`, { role: 'admin' });
+  },
+  updateSection: (id: string, payload: { cycle?: string | null; stream?: string | null; student_count?: number }) =>
+    apiRequest<any>(`/sections/${id}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+      role: 'coordinator',
+    }),
+  getUnmappedSections: (departmentId?: string, academicYear?: string) => {
+    const params = new URLSearchParams();
+    if (departmentId) params.append('department_id', departmentId);
+    if (academicYear) params.append('academic_year', academicYear);
+    const q = params.toString() ? `?${params.toString()}` : '';
+    return apiRequest<any>(`/sections/audit/unmapped${q}`, { role: 'coordinator' });
   },
 
   // Timetables & CP-SAT Generator
@@ -585,7 +698,7 @@ export const aqsApi = {
     lunch_period?: number;
     subject_ids?: string[];
   }) =>
-    apiRequest<any>('/timetables/generate', {
+    apiRequest<TimetableGenerationResponse>('/timetables/generate', {
       method: 'POST',
       body: JSON.stringify({
         academic_year: payload.academic_year || '2026-2027',
@@ -599,6 +712,7 @@ export const aqsApi = {
         ...(payload.subject_ids ? { subject_ids: payload.subject_ids } : {}),
       }),
       role: 'coordinator',
+      timeoutMs: 90_000,
     }),
 
   validateTimetable: (timetableId: string) =>
@@ -785,7 +899,190 @@ export const aqsApi = {
     q.append('limit', limit.toString());
     return apiRequest<any[]>(`/constraints/history?${q.toString()}`, { role: 'coordinator', bypassCache: true });
   },
+
+  // Read-only Dean Final Timetable Visualization & Verification
+  getDeanVerificationSnapshot: (params?: {
+    academicYear?: string;
+    semester?: number;
+    departmentId?: string;
+    section?: string;
+  }) => {
+    const q = new URLSearchParams();
+    if (params?.academicYear) q.append('academic_year', params.academicYear);
+    if (params?.semester !== undefined) q.append('semester', params.semester.toString());
+    if (params?.departmentId) q.append('department_id', params.departmentId);
+    if (params?.section) q.append('section', params.section);
+    const qs = q.toString() ? `?${q.toString()}` : '';
+    return apiRequest<DeanVerificationSnapshot>(`/dean-verification/snapshot${qs}`, {
+      role: 'admin',
+      bypassCache: true,
+    });
+  },
 };
+
+export interface DeanVerificationSummary {
+  finalized_timetables_count: number;
+  departments_represented_count: number;
+  faculty_represented_count: number;
+  classrooms_utilized_count: number;
+  labs_utilized_count: number;
+  total_scheduled_periods: number;
+  total_slot_records: number;
+}
+
+export interface DeanVerificationSlot {
+  id: string;
+  timetable_id: string;
+  academic_year: string;
+  semester: number | null;
+  semester_type: string;
+  department_id: string;
+  department_name: string;
+  department_code: string;
+  cycle?: string | null;
+  section: string;
+  day: string | null;
+  raw_day?: string | null;
+  period: number | null;
+  duration: number;
+  subject_id?: string | null;
+  subject_exists: boolean;
+  subject_code: string;
+  subject_name: string;
+  faculty_id?: string | null;
+  faculty_exists: boolean;
+  faculty_name: string;
+  faculty_department_id?: string | null;
+  faculty_department_name?: string | null;
+  room_id?: string | null;
+  lab_id?: string | null;
+  facility_id?: string | null;
+  facility_exists: boolean;
+  facility_name: string;
+  facility_type: 'CLASSROOM' | 'LABORATORY' | string;
+  batch?: string | null;
+  is_lab: boolean;
+  is_locked: boolean;
+}
+
+export interface DeanVerificationTimetable {
+  id: string;
+  academic_year: string;
+  semester: number | null;
+  semester_type: string;
+  department_id: string;
+  department_name: string;
+  department_code: string;
+  cycle?: string | null;
+  section: string;
+  status: string;
+  updated_at?: string | null;
+  fixed_classroom_id?: string | null;
+  slot_count: number;
+  slots: DeanVerificationSlot[];
+}
+
+export interface DeanVerificationFacultySchedule {
+  faculty_id: string;
+  name: string;
+  designation: string;
+  department_id: string;
+  department_name: string;
+  email?: string | null;
+  scheduled_periods_count: number;
+  slots: DeanVerificationSlot[];
+  workload: {
+    faculty_id: string;
+    designation: string;
+    max_allowed_hours: number;
+    min_target_hours: number;
+    total_theory_hours: number;
+    total_lab_hours: number;
+    total_hours: number;
+    teaching_workload: number;
+    institutional_duty_workload: number;
+    total_recognized_workload: number;
+    timetable_occupied_periods: number;
+    target_teaching_workload: number;
+    teaching_reduction_hours: number;
+    is_overloaded: boolean;
+    is_underloaded: boolean;
+  };
+}
+
+export interface DeanVerificationFacilityUtilization {
+  facility_id: string;
+  name: string;
+  room_number: string;
+  facility_type: 'CLASSROOM' | 'LABORATORY' | string;
+  department_id: string;
+  department_name: string;
+  capacity?: number | null;
+  ownership_type?: string | null;
+  availability_status?: string | null;
+  occupied_slot_count: number;
+  occupied_period_count: number;
+  total_weekly_periods: number;
+  occupied_slots: DeanVerificationSlot[];
+  occupied_periods_by_day: Record<string, number[]>;
+  available_periods_by_day: Record<string, number[]>;
+}
+
+export interface DeanVerificationConflict {
+  category: 'FACULTY_CONFLICT' | 'CLASSROOM_CONFLICT' | 'LABORATORY_CONFLICT' | string;
+  severity: string;
+  entity_id: string;
+  entity_name: string;
+  day: string;
+  period: number;
+  includes_lab_overlap: boolean;
+  timetable_ids: string[];
+  message: string;
+}
+
+export interface DeanVerificationConsistencyIssue {
+  category: string;
+  severity: string;
+  timetable_id: string;
+  slot_id?: string | null;
+  day?: string | null;
+  period?: number | null;
+  department_name: string;
+  section: string;
+  message: string;
+}
+
+export interface DeanVerificationReport {
+  overall_status: 'VERIFIED_CLEAN' | 'WARNINGS_ONLY' | 'CONFLICTS_DETECTED' | string;
+  summary: {
+    total_conflicts: number;
+    faculty_conflicts: number;
+    classroom_conflicts: number;
+    laboratory_conflicts: number;
+    total_consistency_issues: number;
+    missing_subject_count: number;
+    missing_faculty_count: number;
+    missing_facility_count: number;
+    incomplete_entry_count: number;
+    inconsistent_batch_count: number;
+  };
+  conflicts: DeanVerificationConflict[];
+  consistency_issues: DeanVerificationConsistencyIssue[];
+}
+
+export interface DeanVerificationSnapshot {
+  summary: DeanVerificationSummary;
+  filters: {
+    academic_years: string[];
+    semesters: number[];
+    departments: { id: string; name: string; code: string }[];
+    sections: string[];
+  };
+  timetables: DeanVerificationTimetable[];
+  faculty_schedules: DeanVerificationFacultySchedule[];
+  facility_utilization: DeanVerificationFacilityUtilization[];
+  verification_report: DeanVerificationReport;
+}
 
 export interface SoftConstraint {
   id: string;
@@ -830,4 +1127,6 @@ export interface ConstraintPreviewResponse {
   requires_clarification?: boolean;
   is_supported?: boolean;
   intent?: string;
+  additional_constraints?: ConstraintPreviewResponse[];
+  rejected_constraints?: Array<Record<string, any>>;
 }

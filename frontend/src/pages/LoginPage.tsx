@@ -1,15 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { InstitutionalHeader } from '../components/common/InstitutionalHeader';
 import { LoginForm } from '../components/login/LoginForm';
-import { StudentRegistration } from '../components/login/StudentRegistration';
 import { AqsBrandLogo } from '../components/common/AqsBrandLogo';
 import { UserRole } from '../types/auth';
 import slide1 from '../assets/login_slide_1.png';
 import slide2 from '../assets/login_slide_2.png';
 import slide3 from '../assets/login_slide_3.png';
 import slide4 from '../assets/login_slide_4.png';
-
-type AuthView = 'login' | 'student-registration';
 
 export interface LoginPageProps {
   onLoginSuccess?: (role: UserRole) => void;
@@ -49,8 +46,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
   onLoginSuccess,
   onNavigateToClassSchedule,
 }) => {
-  const [currentView, setCurrentView] = useState<AuthView>('login');
-  const [prefilledEmail, setPrefilledEmail] = useState('');
   const [activeSlideIndex, setActiveSlideIndex] = useState(0);
 
   // Automatic 4-second slideshow interval with lifecycle cleanup
@@ -61,11 +56,6 @@ export const LoginPage: React.FC<LoginPageProps> = ({
 
     return () => clearInterval(timer);
   }, []);
-
-  const handleRegistrationSuccess = (registeredEmail: string) => {
-    setPrefilledEmail(registeredEmail);
-    setCurrentView('login');
-  };
 
   return (
     <div className="min-h-screen flex flex-col bg-canvas text-ink">
@@ -154,21 +144,10 @@ export const LoginPage: React.FC<LoginPageProps> = ({
             {/* RIGHT SIDE – Portal Sign In */}
             <div className="lg:col-span-6 bg-surface p-5 sm:p-6 lg:p-8 flex flex-col justify-center">
               <div className="w-full max-w-md mx-auto">
-                {currentView === 'login' ? (
-                  <LoginForm
-                    initialEmail={prefilledEmail}
-                    onLoginSuccess={onLoginSuccess}
-                    onNavigateToClassSchedule={onNavigateToClassSchedule}
-                    onNavigateToStudentRegistration={() =>
-                      setCurrentView('student-registration')
-                    }
-                  />
-                ) : (
-                  <StudentRegistration
-                    onBackToLogin={() => setCurrentView('login')}
-                    onSuccessRedirect={handleRegistrationSuccess}
-                  />
-                )}
+                <LoginForm
+                  onLoginSuccess={onLoginSuccess}
+                  onNavigateToClassSchedule={onNavigateToClassSchedule}
+                />
               </div>
             </div>
           </div>

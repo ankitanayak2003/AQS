@@ -1,35 +1,124 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import {
   BookmarkCheck,
   Scale,
   CheckCircle2,
   Send,
   Lock,
+  AlertCircle,
 } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
+import { useAuth } from '../../context/AuthContext';
+import { aqsApi } from '../../services/api';
 import { FacultyPreferenceItem } from '../../data/workflowDemoData';
+
+const APPROVED_PREF_STATUSES = new Set(['APPROVED', 'MODIFIED_AND_APPROVED', 'FINALIZED', 'ACCEPTED']);
 
 export const SubjectPreferencesAndWorkloadPage: React.FC = () => {
   const {
     departmentFaculty,
     deptSubjects,
+    institutionalConfig,
     submitFacultyPreferences,
   } = useWorkflow();
+  const { currentUser } = useAuth();
 
   // Active section toggle: 'preferences' | 'workload'
   const [activeSubTab, setActiveSubTab] = useState<'preferences' | 'workload'>('preferences');
 
-  // Logged-in faculty: Dr. Ananya Rao
+  // Logged-in faculty matched from authenticated user context
   const currentFaculty = useMemo(() => {
-    return (
-      departmentFaculty.find((f) => f.name.includes('Ananya Rao') || f.empId === 'FAC102') ||
-      departmentFaculty[0]
-    );
-  }, [departmentFaculty]);
+    if (currentUser) {
+      const matched = departmentFaculty.find(
+        (f) =>
+          f.id === currentUser.uid ||
+          (f.email && currentUser.email && f.email.toLowerCase() === currentUser.email.toLowerCase()) ||
+          (f.name && currentUser.displayName && f.name.toLowerCase() === currentUser.displayName.toLowerCase())
+      );
+      if (matched) return matched;
+    }
+    return departmentFaculty[0];
+  }, [departmentFaculty, currentUser]);
 
-  // Check if HOD/Coordinator has finalized preferences
+  // Available subjects based on faculty teaching eligibility
+  const eligibleSubjects = useMemo(() => {
+    if (!currentFaculty) return deptSubjects;
+    return deptSubjects.filter((s) => currentFaculty.eligibleYears.includes(s.studentYear));
+  }, [deptSubjects, currentFaculty]);
+
+  // Authoritative academic year & dynamic semester discovery (no hardcoded semester 3 fallback)
+  const activeAcademicYear = useMemo(
+    () => (institutionalConfig?.academicYear || '').replace(/[–—]/g, '-').trim(),
+    [institutionalConfig?.academicYear]
+  );
+
+  const availableSemesters = useMemo(() => {
+    const semSet = new Set<number>();
+    eligibleSubjects.forEach((s: any) => {
+      const n = Number(s.semesterNum || String(s.semNumber || '').replace(/\D/g, ''));
+      if (Number.isInteger(n) && n >= 1 && n <= 8) semSet.add(n);
+    });
+    return Array.from(semSet).sort((a, b) => a - b);
+  }, [eligibleSubjects]);
+
+  const activeTermParity = useMemo(() => {
+    const term = String(institutionalConfig?.currentSemester || '').toLowerCase();
+    if (term.includes('odd')) return 1;
+    if (term.includes('even')) return 0;
+    return null;
+  }, [institutionalConfig?.currentSemester]);
+
+  const defaultActiveSemester = useMemo(() => {
+    if (availableSemesters.length === 0) return null;
+    if (activeTermParity !== null) {
+      const match = availableSemesters.find((s) => s % 2 === activeTermParity);
+      if (match !== undefined) return match;
+    }
+    return availableSemesters[0];
+  }, [availableSemesters, activeTermParity]);
+
+  const [selectedSemester, setSelectedSemester] = useState<number | null>(null);
+  useEffect(() => {
+    if (selectedSemester === null && defaultActiveSemester !== null) {
+      setSelectedSemester(defaultActiveSemester);
+    } else if (
+      selectedSemester !== null &&
+      availableSemesters.length > 0 &&
+      !availableSemesters.includes(selectedSemester)
+    ) {
+      setSelectedSemester(defaultActiveSemester);
+    }
+  }, [defaultActiveSemester, availableSemesters, selectedSemester]);
+
+  const hasActiveAcademicContext = Boolean(activeAcademicYear && selectedSemester !== null);
+
+  const [backendPref, setBackendPref] = useState<any | null>(null);
+  const [isSubmitting, setIsSubmitting] = useState(false);
+
+  useEffect(() => {
+    if (!hasActiveAcademicContext || selectedSemester === null) {
+      setBackendPref(null);
+      return;
+    }
+    let active = true;
+    setBackendPref(null);
+    aqsApi
+      .getMyPreferences(activeAcademicYear, selectedSemester)
+      .then((res) => {
+        if (active) setBackendPref(res || null);
+      })
+      .catch(() => {
+        /* Fallback to WorkflowContext state if endpoint unavailable */
+      });
+    return () => {
+      active = false;
+    };
+  }, [currentUser?.uid, activeAcademicYear, selectedSemester, hasActiveAcademicContext]);
+
+  const backendStatus = String(backendPref?.status || '').toUpperCase();
   const isFinalized = Boolean(
-    currentFaculty?.finalizedPreferences && currentFaculty.finalizedPreferences.length > 0
+    APPROVED_PREF_STATUSES.has(backendStatus) ||
+      (currentFaculty?.finalizedPreferences && currentFaculty.finalizedPreferences.length > 0)
   );
 
   // Editable local preference choices
@@ -47,30 +136,28 @@ export const SubjectPreferencesAndWorkloadPage: React.FC = () => {
     }
   }, [currentFaculty?.preferences]);
 
-  const [notification, setNotification] = useState<{ type: 'success' | 'info'; text: string } | null>(null);
-
-  // Available subjects based on faculty teaching eligibility
-  const eligibleSubjects = useMemo(() => {
-    if (!currentFaculty) return deptSubjects;
-    return deptSubjects.filter((s) => currentFaculty.eligibleYears.includes(s.studentYear));
-  }, [deptSubjects, currentFaculty]);
+  const [notification, setNotification] = useState<{ type: 'success' | 'info' | 'error'; text: string } | null>(null);
 
   // Unique eligible courses
   const uniqueEligibleCourses = useMemo(() => {
-    const map = new Map<string, { code: string; title: string; year: string }>();
+    const map = new Map<string, { id: string; code: string; title: string; year: string }>();
     eligibleSubjects.forEach((s) => {
       const codeKey = s.courseCode || s.courseTitle;
       if (!map.has(codeKey)) {
-        map.set(codeKey, { code: s.courseCode || '', title: s.courseTitle, year: s.studentYear });
+        map.set(codeKey, { id: s.id || codeKey, code: s.courseCode || '', title: s.courseTitle, year: s.studentYear });
       }
     });
     return Array.from(map.values());
   }, [eligibleSubjects]);
 
   const handleUpdateChoice = (priority: 1 | 2 | 3, courseCode: string) => {
+    if (!courseCode) {
+      setDraftPreferences((prev) => prev.filter((p) => p.priority !== priority));
+      return;
+    }
     const found = uniqueEligibleCourses.find((c) => c.code === courseCode);
     setDraftPreferences((prev) => {
-      const updated = [...prev];
+      const updated = prev.filter((p) => p.priority === priority || p.subjectCode !== courseCode);
       const index = updated.findIndex((p) => p.priority === priority);
       if (index >= 0) {
         updated[index] = {
@@ -87,7 +174,7 @@ export const SubjectPreferencesAndWorkloadPage: React.FC = () => {
           justification: '',
         });
       }
-      return updated;
+      return updated.sort((a, b) => a.priority - b.priority);
     });
   };
 
@@ -97,13 +184,60 @@ export const SubjectPreferencesAndWorkloadPage: React.FC = () => {
     );
   };
 
-  const handleSubmitPreferences = (e: React.FormEvent) => {
+  const handleSubmitPreferences = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!currentFaculty) return;
-    submitFacultyPreferences(currentFaculty.id, draftPreferences);
+    if (!currentFaculty || isFinalized) return;
+    if (!hasActiveAcademicContext || selectedSemester === null) {
+      setNotification({
+        type: 'error',
+        text: 'No active academic year or semester is configured. Preferences cannot be submitted.',
+      });
+      return;
+    }
+    const deptId = currentUser?.departmentId || (currentFaculty as any).departmentId;
+    if (!deptId) {
+      setNotification({
+        type: 'error',
+        text: 'Department context is missing for your account. Contact your administrator.',
+      });
+      return;
+    }
+    const validPrefs = draftPreferences
+      .filter((p) => p.subjectCode && p.subjectCode.trim() !== '')
+      .sort((a, b) => a.priority - b.priority);
+    const seenCodes = new Set(validPrefs.map((p) => p.subjectCode));
+    if (seenCodes.size !== validPrefs.length) {
+      setNotification({ type: 'error', text: 'Duplicate subjects are not allowed across preference ranks.' });
+      return;
+    }
+    setIsSubmitting(true);
+    try {
+      const apiPrefs = validPrefs.map((p, idx) => {
+        const course = uniqueEligibleCourses.find((c) => c.code === p.subjectCode);
+        return { subject_id: course?.id || p.subjectCode, preference_rank: idx + 1 };
+      });
+      const saved = await aqsApi.submitPreferences({
+        department_id: deptId,
+        academic_year: activeAcademicYear,
+        semester: selectedSemester,
+        preferences: apiPrefs,
+      });
+      setBackendPref(saved);
+    } catch (err: any) {
+      if (err?.status === 403 || err?.status === 422) {
+        setNotification({ type: 'error', text: err.message || 'Unable to submit preferences.' });
+        setIsSubmitting(false);
+        return;
+      }
+    } finally {
+      setIsSubmitting(false);
+    }
+    submitFacultyPreferences(currentFaculty.id, validPrefs);
     setNotification({
       type: 'success',
-      text: 'Subject preferences successfully submitted! They are now visible to the Department Coordinator and HOD for ratification.',
+      text: validPrefs.length === 0
+        ? 'Submitted with 0 preferences. You remain eligible for any suitable departmental subject.'
+        : 'Subject preferences successfully submitted for HOD review.',
     });
     setTimeout(() => setNotification(null), 5000);
   };
@@ -166,8 +300,18 @@ export const SubjectPreferencesAndWorkloadPage: React.FC = () => {
         </div>
 
         {notification && (
-          <div className="p-2.5 bg-emerald-50 border border-emerald-300 rounded text-xs text-emerald-800 flex items-center gap-2">
-            <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+          <div
+            className={`p-2.5 rounded text-xs flex items-center gap-2 border ${
+              notification.type === 'error'
+                ? 'bg-rose-50 border-rose-300 text-rose-800'
+                : 'bg-emerald-50 border-emerald-300 text-emerald-800'
+            }`}
+          >
+            {notification.type === 'error' ? (
+              <AlertCircle className="w-4 h-4 text-rose-600 flex-shrink-0" />
+            ) : (
+              <CheckCircle2 className="w-4 h-4 text-emerald-600 flex-shrink-0" />
+            )}
             <span>{notification.text}</span>
           </div>
         )}
@@ -206,9 +350,24 @@ export const SubjectPreferencesAndWorkloadPage: React.FC = () => {
               </div>
             </div>
 
-            <div className="flex items-center gap-2 flex-shrink-0">
-              <span className="text-[10px] font-mono uppercase tracking-wider text-ink-muted">
-                Status:
+            <div className="flex items-center gap-2 flex-shrink-0 flex-wrap">
+              {availableSemesters.length > 0 && (
+                <select
+                  aria-label="Academic Semester"
+                  value={selectedSemester ?? ''}
+                  onChange={(e) => setSelectedSemester(Number(e.target.value))}
+                  className="px-2 py-1 text-[11px] font-mono bg-canvas rounded border border-border-beige text-ink font-semibold"
+                >
+                  {availableSemesters.map((sem) => (
+                    <option key={sem} value={sem}>
+                      AY {activeAcademicYear || '—'} • Sem {sem}
+                      {activeTermParity !== null && sem % 2 === activeTermParity ? ' (Active)' : ''}
+                    </option>
+                  ))}
+                </select>
+              )}
+              <span className="text-[10px] font-mono uppercase tracking-wider text-ink-light">
+                {backendPref?.version ? `v${backendPref.version}` : 'Optional (0–3)'}
               </span>
               <span
                 className={`px-2 py-0.5 rounded text-[10px] font-mono font-bold uppercase tracking-wider ${
@@ -217,10 +376,19 @@ export const SubjectPreferencesAndWorkloadPage: React.FC = () => {
                     : 'bg-blue-100 text-blue-800 border border-blue-300'
                 }`}
               >
-                {isFinalized ? 'Finalized by HOD' : 'Submitted'}
+                {backendStatus || (isFinalized ? 'APPROVED' : 'PENDING')}
               </span>
             </div>
           </div>
+
+          {!hasActiveAcademicContext && (
+            <div className="p-3 bg-amber-50 border border-amber-300 rounded-card text-xs text-amber-900 flex items-center gap-2">
+              <AlertCircle className="w-4 h-4 text-amber-600 flex-shrink-0" />
+              <span>
+                No active academic year or semester is configured for your eligible subjects. Contact your Department Coordinator or HOD before submitting preferences.
+              </span>
+            </div>
+          )}
 
           {/* IF FINALIZED: READ-ONLY DISPLAY WITH HOD MODIFICATION INDICATORS */}
           {isFinalized ? (
@@ -343,12 +511,17 @@ export const SubjectPreferencesAndWorkloadPage: React.FC = () => {
                           }
                           className="w-full px-2.5 py-1.5 text-xs bg-canvas rounded border border-border-beige text-ink font-semibold focus:outline-none focus:border-primary"
                         >
-                          <option value="">-- Select Course --</option>
-                          {uniqueEligibleCourses.map((c) => (
-                            <option key={c.code} value={c.code}>
-                              {c.code} — {c.title} ({c.year.replace(' Year', ' Yr')})
-                            </option>
-                          ))}
+                          <option value="">-- Optional: None Selected --</option>
+                          {uniqueEligibleCourses.map((c) => {
+                            const selectedElsewhere = draftPreferences.some(
+                              (p) => p.priority !== priority && p.subjectCode === c.code
+                            );
+                            return (
+                              <option key={c.code} value={c.code} disabled={selectedElsewhere}>
+                                {c.code} — {c.title} ({c.year.replace(' Year', ' Yr')}){selectedElsewhere ? ' (Already Selected)' : ''}
+                              </option>
+                            );
+                          })}
                         </select>
                       </div>
 
@@ -374,10 +547,11 @@ export const SubjectPreferencesAndWorkloadPage: React.FC = () => {
               <div className="flex items-center justify-end pt-2 border-t border-border-beige">
                 <button
                   type="submit"
-                  className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded bg-primary hover:bg-primary-hover text-white shadow-crisp transition-colors"
+                  disabled={isSubmitting || isFinalized || !hasActiveAcademicContext}
+                  className="inline-flex items-center gap-1.5 px-4 py-1.5 text-xs font-semibold rounded bg-primary hover:bg-primary-hover text-white shadow-crisp transition-colors disabled:opacity-50"
                 >
                   <Send className="w-3.5 h-3.5" />
-                  <span>Submit Subject Preferences</span>
+                  <span>{isSubmitting ? 'Submitting...' : 'Submit Subject Preferences'}</span>
                 </button>
               </div>
             </form>

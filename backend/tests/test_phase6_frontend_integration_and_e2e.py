@@ -16,8 +16,8 @@ Verifies:
 4. Department Coordinator & HOD Workflow:
    - Faculty preference submission, HOD review & finalization, Coordinator query.
    - Department isolation on HOD reviews.
-5. End-to-End Institutional Workflow (16-step sequence):
-   - Dean -> Faculty -> HOD -> Department Coordinator -> Generation -> Edit -> Validate -> Publish -> Faculty View -> Workload.
+5. End-to-End Institutional Workflow:
+   - Dean -> Faculty -> HOD -> Department Coordinator -> Generation -> Edit -> Validate -> guarded publication -> Workload.
 6. Real-Time SSE Integration:
    - Event broadcast and subscription lifecycle.
 7. Firestore Zero-Mutation Safety:
@@ -37,6 +37,8 @@ from app.core.dependencies import (
     parse_user_role,
     is_basic_science_subject_doc,
     require_dean_or_admin,
+    require_coordinator_or_admin,
+    require_admin_only,
 )
 from app.models.entities import (
     DayOfWeek,
@@ -85,9 +87,8 @@ from app.routers.faculty import create_faculty, get_faculty
 from app.routers.allotments import (
     create_allotment,
     update_allotment,
-    lock_allotment,
-    unlock_allotment,
     list_allotments,
+    router as allotments_router,
 )
 from app.routers.preferences import (
     submit_faculty_preferences,
@@ -209,14 +210,16 @@ class TestAuthenticationAndRBAC:
         assert "Department access violation" in exc_info.value.detail
 
     def test_dean_and_principal_have_global_institution_access(self):
-        """Dean and Principal have universal access across all departments without restriction."""
+        """Principal has universal access across departments; Dean is restricted to Classrooms & Labs."""
         dean = AuthContext(uid="usr_dean", email="dean@college.edu", role=UserRole.DEAN)
         principal = AuthContext(uid="usr_prin", email="prin@college.edu", role=UserRole.PRINCIPAL)
 
-        # Neither raises an exception across different departments
         for dept in ["dept_cse", "dept_aids", "dept_mech", "dept_civil", "dept_math"]:
-            check_department_access(dean, dept)
             check_department_access(principal, dept)
+            # Dean no longer passes global admin check_department_access for departmental entities
+            with pytest.raises(HTTPException) as exc_info:
+                check_department_access(dean, dept)
+            assert exc_info.value.status_code == 403
 
     def test_basic_science_coordinator_scoped_access(self):
         """Basic Science Coordinator can access Maths/Physics/Chemistry, but not engineering depts."""
@@ -244,19 +247,20 @@ class TestAuthenticationAndRBAC:
 # =====================================================================
 
 class TestDeanWorkflow:
-    """Verifies Dean's subject allocation, room management, and lock enforcement."""
+    """Verifies Principal/Admin institutional locking and Dean restriction from allotments/locks."""
 
     def test_dean_creates_and_locks_institutional_allotment(self):
-        """Dean allocates faculty and locks an institutional timetable assignment."""
+        """Principal/Admin allocates and locks allotments; Dean and Coordinator are rejected on lock/allotment."""
+        admin_ctx = AuthContext(uid="usr_prin", email="principal@college.edu", role=UserRole.PRINCIPAL)
         dean_ctx = AuthContext(uid="usr_dean", email="dean@college.edu", role=UserRole.DEAN)
 
         # Seed prerequisite faculty and subject for referential validation
         sync_runner(faculty_repository.create("fac_cs_01", {"id": "fac_cs_01", "name": "Dr. Ramesh", "department_id": "dept_cse"}))
         sync_runner(subject_repository.create("sub_cs301", {"id": "sub_cs301", "code": "25CS301", "course_name": "OS", "department_id": "dept_cse"}))
 
-        # 1. Create allotment
+        # 1. Principal/Admin creates allotment
         alt_payload = AllotmentCreate(
-            id="alt_test_dean_01",
+            id="alt_test_admin_01",
             academic_year="2026-2027",
             department_id="dept_cse",
             semester=3,
@@ -265,40 +269,31 @@ class TestDeanWorkflow:
             faculty_id="fac_cs_01",
             allocated_hours=4,
         )
-        created = sync_runner(create_allotment(alt_payload, auth_ctx=dean_ctx))
+        created = sync_runner(create_allotment(alt_payload, auth_ctx=admin_ctx))
         c_id = created.get("id") if isinstance(created, dict) else getattr(created, "id", None)
         c_locked = created.get("is_locked") if isinstance(created, dict) else getattr(created, "is_locked", False)
-        assert c_id == "alt_test_dean_01"
+        assert c_id == "alt_test_admin_01"
         assert c_locked is False
 
-        # 2. Dean locks the allotment
-        locked = sync_runner(lock_allotment("alt_test_dean_01", reason="Dean Institutional Reservation", auth_ctx=dean_ctx))
-        l_locked = locked.get("is_locked") if isinstance(locked, dict) else getattr(locked, "is_locked", False)
-        l_reason = locked.get("lock_reason") if isinstance(locked, dict) else getattr(locked, "lock_reason", None)
-        assert l_locked is True
-        assert l_reason == "Dean Institutional Reservation"
+        # Dean is rejected from creating or modifying allotments (HTTP 403)
+        with pytest.raises(HTTPException) as dean_exc:
+            require_coordinator_or_admin(dean_ctx)
+        assert dean_exc.value.status_code == 403
 
-        # 3. Department Coordinator attempts to unlock / modify -> REJECTED (HTTP 403 / RelationshipValidationError)
+        # 2. Obsolete /lock and /unlock routes are removed from allotments router
+        paths = [getattr(r, "path", "") for r in allotments_router.routes]
+        assert not any(p.endswith("/lock") or p.endswith("/unlock") for p in paths)
+
+        # 3. Coordinator in the same department updates allotment directly without unlocking
         coord_ctx = AuthContext(
             uid="usr_coord",
             email="coord@college.edu",
             role=UserRole.DEPARTMENT_COORDINATOR,
             department_id="dept_cse",
         )
-        with pytest.raises(HTTPException) as exc_info:
-            require_dean_or_admin(coord_ctx)
-        assert exc_info.value.status_code == 403
-        assert "Requires Dean, Principal, or Admin privileges" in exc_info.value.detail
-
-        # Coordinator attempting to update locked allotment is rejected
-        from app.core.exceptions import RelationshipValidationError
-        with pytest.raises(RelationshipValidationError):
-            sync_runner(update_allotment("alt_test_dean_01", AllotmentUpdate(allocated_hours=6), auth_ctx=coord_ctx))
-
-        # 4. Dean unlocks successfully
-        unlocked = sync_runner(unlock_allotment("alt_test_dean_01", auth_ctx=dean_ctx))
-        u_locked = unlocked.get("is_locked") if isinstance(unlocked, dict) else getattr(unlocked, "is_locked", True)
-        assert u_locked is False
+        updated = sync_runner(update_allotment("alt_test_admin_01", AllotmentUpdate(allocated_hours=6), auth_ctx=coord_ctx))
+        u_hours = updated.get("allocated_hours") if isinstance(updated, dict) else getattr(updated, "allocated_hours", None)
+        assert u_hours == 6
 
 
 # =====================================================================
@@ -439,8 +434,9 @@ class TestEndToEndInstitutionalWorkflow:
         sync_runner(academic_year_repository.create("2026-2027", {"id": "2026-2027", "year": "2026-2027", "working_days_count": 6}))
 
         # -------------------------------------------------------------
-        # STEP 2: Dean allocates subjects and faculty
+        # STEP 2: Department/Basic Science Coordinator allocates subjects & faculty
         # -------------------------------------------------------------
+        coord_e2e_ctx = AuthContext(uid="usr_coord_cse", email="coord@college.edu", role=UserRole.DEPARTMENT_COORDINATOR, department_id="dept_cse")
         # Seed faculty and subjects
         sync_runner(faculty_repository.create("fac_cs_01", {"id": "fac_cs_01", "name": "Dr. Ramesh K", "email": "ramesh@college.edu", "department_id": "dept_cse", "designation": "Assistant Professor", "max_weekly_hours": 16}))
         sync_runner(faculty_repository.create("fac_math_01", {"id": "fac_math_01", "name": "Dr. Suma N", "email": "suma@college.edu", "department_id": "dept_math", "designation": "Associate Professor", "max_weekly_hours": 14}))
@@ -450,11 +446,11 @@ class TestEndToEndInstitutionalWorkflow:
         alt1 = sync_runner(create_allotment(AllotmentCreate(
             id="alt_e2e_cs301", academic_year="2026-2027", department_id="dept_cse",
             semester=3, section="A", subject_id="sub_cs301", faculty_id="fac_cs_01", allocated_hours=4
-        ), auth_ctx=dean_ctx))
+        ), auth_ctx=coord_e2e_ctx))
         alt2 = sync_runner(create_allotment(AllotmentCreate(
             id="alt_e2e_math301", academic_year="2026-2027", department_id="dept_cse",
             semester=3, section="A", subject_id="sub_math301", faculty_id="fac_math_01", allocated_hours=4
-        ), auth_ctx=dean_ctx))
+        ), auth_ctx=coord_e2e_ctx))
         alt1_id = alt1.get("id") if isinstance(alt1, dict) else getattr(alt1, "id", None)
         alt2_id = alt2.get("id") if isinstance(alt2, dict) else getattr(alt2, "id", None)
         assert alt1_id == "alt_e2e_cs301"
@@ -522,6 +518,12 @@ class TestEndToEndInstitutionalWorkflow:
         gen_res = sync_runner(generate_timetable(gen_req, auth_ctx=coord_ctx))
         assert gen_res.status in ("OPTIMAL", "FEASIBLE")
         assert len(gen_res.slots) >= 8  # 4 CS + 4 Math periods
+        generated_header = sync_runner(timetable_repository.get_or_raise(gen_res.timetable_id))
+        assert generated_header["is_complete"] is gen_res.is_complete
+        assert generated_header["required_session_count"] == gen_res.required_session_count
+        assert generated_header["scheduled_session_count"] == gen_res.scheduled_session_count
+        assert generated_header["unscheduled_sessions"] == gen_res.unscheduled_sessions
+        assert generated_header["schedule_state_fingerprint"]
 
         # -------------------------------------------------------------
         # STEP 10: Coordinator reviews generated timetable
@@ -575,17 +577,23 @@ class TestEndToEndInstitutionalWorkflow:
         assert val_errors == 0
 
         # -------------------------------------------------------------
-        # STEP 13: Coordinator finalizes and publishes the timetable
+        # STEP 13: Manual draft replacement clears generation completeness evidence
         # -------------------------------------------------------------
-        pub_res = sync_runner(update_timetable("tt_2026_odd_cse_3a", TimetableUpdate(status=TimetableStatus.PUBLISHED), auth_ctx=coord_ctx))
-        pub_status = pub_res.get("status") if isinstance(pub_res, dict) else getattr(pub_res, "status", None)
-        assert pub_status == TimetableStatus.PUBLISHED
+        with pytest.raises(HTTPException) as incomplete_publish:
+            sync_runner(
+                update_timetable(
+                    "tt_2026_odd_cse_3a",
+                    TimetableUpdate(status=TimetableStatus.PUBLISHED),
+                    auth_ctx=coord_ctx,
+                )
+            )
+        assert incomplete_publish.value.status_code == 422
 
         # -------------------------------------------------------------
-        # STEP 14 & 15: Faculty authenticates and views published schedule
+        # STEP 14 & 15: Faculty cannot view an incomplete timetable
         # -------------------------------------------------------------
         fac_slots = sync_runner(get_faculty_master_timetable("fac_cs_01", auth_ctx=fac_ctx))
-        assert len(fac_slots) >= 4
+        assert fac_slots == []
         assert all(s.get("faculty_id") == "fac_cs_01" for s in fac_slots)
 
         # -------------------------------------------------------------

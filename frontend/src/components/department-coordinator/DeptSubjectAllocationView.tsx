@@ -45,6 +45,7 @@ export const DeptSubjectAllocationView: React.FC = () => {
     activeDepartmentCode,
     deptSubjects,
     departmentFaculty,
+    crossDepartmentFaculty,
     subjectAllocations,
     addDeptSubject,
     updateDeptSubject,
@@ -99,19 +100,39 @@ export const DeptSubjectAllocationView: React.FC = () => {
   const [formFaculty, setFormFaculty] = useState<string>('');
   const [formError, setFormError] = useState('');
 
-  // Active faculty eligible for this student year
-  const eligibleFaculty = useMemo(() => {
-    return departmentFaculty.filter(
-      (f) => f.accountStatus === 'Active' && f.eligibleYears.includes(selectedStudentYear)
+  const isCrossDeptSubject = (sub: Pick<DeptSubjectItem, 'type' | 'eventCategory' | 'isOpenElective' | 'isPlacement' | 'courseCode' | 'courseTitle'>): boolean => {
+    const ct = String(sub.type || '').trim().toUpperCase();
+    const ec = String(sub.eventCategory || '').trim().toUpperCase();
+    const code = String(sub.courseCode || '').trim().toUpperCase();
+    const title = String(sub.courseTitle || '').trim().toLowerCase();
+    return Boolean(
+      sub.isPlacement ||
+      sub.isOpenElective ||
+      ec === 'PLACEMENT' ||
+      ec === 'OPEN_ELECTIVE' ||
+      ['OEC', 'POEC', 'OE', 'OPEN_ELECTIVE', 'PLACEMENT'].includes(ct) ||
+      (!code && title === 'placement')
     );
-  }, [departmentFaculty, selectedStudentYear]);
+  };
 
-  // Default faculty selection when eligibleFaculty updates
-  useEffect(() => {
-    if (!formFaculty && eligibleFaculty.length > 0) {
-      setFormFaculty(eligibleFaculty[0].name);
-    }
-  }, [eligibleFaculty, formFaculty]);
+  // Ordinary subjects: strictly own-department active faculty (fail-closed if activeDepartmentId is missing).
+  const eligibleFaculty = useMemo(() => {
+    if (!activeDepartmentId || !activeDepartmentId.trim()) return [];
+    return departmentFaculty.filter(
+      (f) =>
+        f.accountStatus === 'Active' &&
+        f.department === activeDepartmentId
+    );
+  }, [departmentFaculty, activeDepartmentId]);
+
+  // Placement & Open Elective subjects: active faculty from any department.
+  const crossDeptEligibleFaculty = useMemo(() => {
+    const pool = crossDepartmentFaculty.length > 0 ? crossDepartmentFaculty : departmentFaculty;
+    return pool.filter((f) => f.accountStatus === 'Active');
+  }, [crossDepartmentFaculty, departmentFaculty]);
+
+  const getEligibleFacultyForSubject = (sub: DeptSubjectItem) =>
+    isCrossDeptSubject(sub) ? crossDeptEligibleFaculty : eligibleFaculty;
 
   // Add Section handler
   const handleAddSection = () => {
@@ -208,10 +229,6 @@ export const DeptSubjectAllocationView: React.FC = () => {
       setFormError('Credits value is required.');
       return;
     }
-    if (!formFaculty.trim()) {
-      setFormError('Please select a faculty member.');
-      return;
-    }
 
     const semNum =
       selectedStudentYear === 'Second Year'
@@ -286,6 +303,7 @@ export const DeptSubjectAllocationView: React.FC = () => {
       setFormType('Theory');
       setFormLtp('3:0:0');
       setFormCredits('3');
+      setFormFaculty('');
       setFormError('');
       setTimeout(() => {
         if (isMountedRef.current) setNotificationMsg(null);
@@ -393,6 +411,11 @@ export const DeptSubjectAllocationView: React.FC = () => {
   const handleFacultyChange = async (subjectId: string, facultyName: string, subjectCode?: string) => {
     if (!canPersistToBackend) {
       setNotificationMsg({ type: 'error', text: 'Cannot save faculty assignment: backend synchronization is pending or failed.' });
+      return;
+    }
+    const targetSub = deptSubjects.find((s) => s.id === subjectId);
+    if (facultyName.trim() && (!targetSub || !isCrossDeptSubject(targetSub)) && (!activeDepartmentId || !activeDepartmentId.trim())) {
+      setNotificationMsg({ type: 'error', text: 'Cannot assign faculty to ordinary subject: coordinator department is not resolved.' });
       return;
     }
     const initiatedScope = currentScopeKey;
@@ -733,15 +756,16 @@ export const DeptSubjectAllocationView: React.FC = () => {
                 value={formFaculty}
                 onChange={(e) => setFormFaculty(e.target.value)}
                 className="w-full px-2.5 py-1.5 text-xs bg-canvas rounded border border-border-beige text-ink font-semibold focus:outline-none focus:border-primary"
-                required
               >
-                {departmentFaculty
-                  .filter((f) => f.accountStatus === 'Active')
-                  .map((fac) => (
-                    <option key={fac.id} value={fac.name}>
-                      {fac.name} ({fac.designation} — {fac.department})
-                    </option>
-                  ))}
+                <option value="">UNASSIGNED (Keep in Subject Tray)</option>
+                {(isCrossDeptSubject({ type: formType, courseCode: formCode, courseTitle: formTitle })
+                  ? crossDeptEligibleFaculty
+                  : eligibleFaculty
+                ).map((fac) => (
+                  <option key={fac.id} value={fac.name}>
+                    {fac.name} ({fac.designation} — {fac.department})
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -767,172 +791,7 @@ export const DeptSubjectAllocationView: React.FC = () => {
         </form>
       </div>
 
-      {/* Allocated Subjects Table */}
-      <div className="bg-surface rounded-card border border-border-beige shadow-crisp overflow-hidden text-xs">
-        <div className="py-2.5 px-3.5 bg-canvas-muted border-b border-border-beige flex items-center justify-between">
-          <div className="flex items-center gap-2">
-            <Layers className="w-4 h-4 text-primary" />
-            <h3 className="font-headline text-sm sm:text-base font-semibold text-primary">
-              Allocated Subjects &amp; Assigned Faculty — Semester {selectedSemesterNum} ({selectedSection})
-            </h3>
-          </div>
-          <span className="text-[10px] font-mono text-ink-muted">
-            {allocatedSubjects.length} Courses Allocated
-          </span>
-        </div>
-
-        <div className="overflow-x-auto">
-          <table className="w-full text-left border-collapse">
-            <thead>
-              <tr className="bg-canvas-paper border-b border-border-subtle text-[11px] font-mono uppercase tracking-wider text-ink-light">
-                <th className="py-2.5 px-3">Course Code &amp; Title</th>
-                <th className="py-2.5 px-3 text-center">L:T:P</th>
-                <th className="py-2.5 px-3">Type</th>
-                <th className="py-2.5 px-3 text-center">Credit</th>
-                <th className="py-2.5 px-3 text-center">Hrs/Wk</th>
-                <th className="py-2.5 px-3 min-w-[200px]">Assigned Faculty</th>
-                <th className="py-2.5 px-3 text-center">Preference Match</th>
-                <th className="py-2.5 px-3 text-center">Workload Impact</th>
-                <th className="py-2.5 px-3 text-center w-24">Actions</th>
-              </tr>
-            </thead>
-            <tbody className="divide-y divide-border-subtle">
-              {allocatedSubjects.length === 0 ? (
-                <tr>
-                  <td colSpan={9} className="p-8 text-center text-ink-muted">
-                    No allocated subjects yet for Semester {selectedSemesterNum} ({selectedSection}). Assign faculty to courses in the Subject Tray below or add new subjects using the form above.
-                  </td>
-                </tr>
-              ) : (
-                allocatedSubjects.map((sub) => {
-                  const assignedFac = departmentFaculty.find((f) => f.name === sub.assignedFaculty);
-                  const teachingHrs = assignedFac ? assignedFac.theoryHours + assignedFac.labHours : 0;
-                  const duties = assignedFac ? assignedFac.additionalDuties.reduce((a, b) => a + b.hours, 0) : 0;
-                  const totalFacLoad = assignedFac ? teachingHrs + assignedFac.basicScienceHours + duties : 0;
-
-                  return (
-                    <tr key={sub.id} className="hover:bg-canvas-muted/20 transition-colors">
-                      {/* Course Code & Title */}
-                      <td className="py-2.5 px-3">
-                        {sub.courseCode && sub.courseCode.trim() !== '' && (
-                          <span className="font-mono font-bold text-primary block">{sub.courseCode}</span>
-                        )}
-                        <span className="text-ink font-medium">{sub.courseTitle}</span>
-                      </td>
-
-                      {/* L:T:P */}
-                      <td className="py-2.5 px-3 text-center font-mono text-[11px] text-ink-muted">
-                        {sub.ltp || (sub.type?.toLowerCase().includes('lab') ? '0:0:2' : '3:0:0')}
-                      </td>
-
-                      {/* Type */}
-                      <td className="py-2.5 px-3">
-                        <span className="inline-block px-1.5 py-0.5 rounded text-[10px] font-mono bg-canvas-muted text-ink-muted">
-                          {sub.type}
-                        </span>
-                      </td>
-
-                      {/* Credits */}
-                      <td className="py-2.5 px-3 text-center font-mono font-bold text-primary">
-                        {sub.credits !== undefined && sub.credits !== null
-                          ? sub.credits
-                          : sub.type?.toLowerCase().includes('lab')
-                          ? 1.5
-                          : 3}
-                      </td>
-
-                      {/* Hours */}
-                      <td className="py-2.5 px-3 text-center font-mono font-semibold text-ink">
-                        {sub.hoursPerWeek}h
-                      </td>
-
-                      {/* Assigned Faculty Dropdown */}
-                      <td className="py-2.5 px-3">
-                        <select
-                          value={sub.assignedFaculty}
-                          disabled={isSaving || !canPersistToBackend}
-                          onChange={(e) => handleFacultyChange(sub.id, e.target.value, sub.courseCode)}
-                          className="w-full px-2 py-1 text-xs bg-canvas rounded border border-border-beige text-ink font-semibold focus:outline-none focus:border-primary disabled:opacity-60 disabled:cursor-not-allowed"
-                        >
-                          <option value="">Unassigned (Return to Tray)</option>
-                          {eligibleFaculty.map((fac) => (
-                            <option key={fac.id} value={fac.name}>
-                              {fac.name} ({fac.designation.split(' ')[0]})
-                            </option>
-                          ))}
-                        </select>
-                      </td>
-
-                      {/* Preference Match Indicator */}
-                      <td className="py-2.5 px-3 text-center">
-                        <span
-                          className={`inline-block px-2 py-0.5 rounded text-[10px] font-mono font-semibold uppercase tracking-wider ${
-                            sub.preferenceMatch === 'Priority 1'
-                              ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'
-                              : sub.preferenceMatch === 'Priority 2'
-                              ? 'bg-blue-100 text-blue-800 border border-blue-300'
-                              : sub.preferenceMatch === 'Priority 3'
-                              ? 'bg-purple-100 text-purple-800 border border-purple-300'
-                              : 'bg-zinc-100 text-zinc-700 border border-zinc-300'
-                          }`}
-                        >
-                          {sub.preferenceMatch || 'Administrative Allocation'}
-                        </span>
-                      </td>
-
-                      {/* Workload Impact */}
-                      <td className="py-2.5 px-3 text-center font-mono">
-                        {assignedFac ? (
-                          <div>
-                            <span className="font-semibold text-ink">{totalFacLoad} / {assignedFac.maxHours}h</span>
-                            <span className="text-[10px] text-ink-light block">
-                              {assignedFac.basicScienceHours > 0 ? `(incl. ${assignedFac.basicScienceHours}h 1st Yr)` : ''}
-                            </span>
-                          </div>
-                        ) : (
-                          <span className="text-ink-light">—</span>
-                        )}
-                      </td>
-
-                      {/* Actions */}
-                      <td className="py-2.5 px-3 text-center">
-                        <div className="flex items-center justify-center gap-1">
-                          <button
-                            type="button"
-                            onClick={() => handleFacultyChange(sub.id, '', sub.courseCode)}
-                            className="p-1 text-ink-muted hover:text-amber-600 rounded hover:bg-canvas transition-colors"
-                            title="Deallocate (Return to Subject Tray)"
-                          >
-                            <UserMinus className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleEditSubject(sub)}
-                            className="p-1 text-ink-muted hover:text-primary rounded hover:bg-canvas transition-colors"
-                            title="Edit Course"
-                          >
-                            <Edit2 className="w-3.5 h-3.5" />
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleDeleteSubject(sub.id, sub.courseTitle)}
-                            className="p-1 text-ink-muted hover:text-rose-600 rounded hover:bg-canvas transition-colors"
-                            title="Delete Course"
-                          >
-                            <Trash2 className="w-3.5 h-3.5" />
-                          </button>
-                        </div>
-                      </td>
-                    </tr>
-                  );
-                })
-              )}
-            </tbody>
-          </table>
-        </div>
-      </div>
-
-      {/* Subject Tray: Unallocated Courses for Selected Semester */}
+      {/* Unified Subject Tray: All Applicable Courses for Selected Semester */}
       <div className="bg-surface rounded-card border border-border-beige shadow-crisp p-3.5 space-y-3">
         <div className="flex items-center justify-between pb-2 border-b border-border-beige">
           <div className="flex items-center gap-2">
@@ -942,90 +801,130 @@ export const DeptSubjectAllocationView: React.FC = () => {
             </h3>
           </div>
           <span className="text-[10px] font-mono text-ink-muted">
-            {unallocatedSubjects.length} Courses Available in Tray
+            {filteredSubjects.length} Courses ({allocatedSubjects.length} Allocated · {unallocatedSubjects.length} Unallocated)
           </span>
         </div>
 
-        {unallocatedSubjects.length === 0 ? (
+        {filteredSubjects.length === 0 ? (
           <div className="p-4 bg-canvas-muted rounded text-xs text-ink-muted text-center border border-dashed border-border-beige">
-            All curriculum subjects for Semester {selectedSemesterNum} ({selectedSection}) are currently allocated to faculty.
+            No curriculum subjects found for Semester {selectedSemesterNum} ({selectedSection}).
           </div>
         ) : (
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
-            {unallocatedSubjects.map((sub) => (
-              <div
-                key={sub.id}
-                className="p-3 bg-canvas-paper rounded border border-border-beige hover:border-primary shadow-crisp-sm flex flex-col justify-between transition-all space-y-2 text-xs"
-              >
-                <div>
-                  <div className="flex items-start justify-between gap-2">
-                    {sub.courseCode ? (
-                      <span className="font-mono font-bold text-primary text-xs bg-primary-subtle px-2 py-0.5 rounded">
-                        {sub.courseCode}
-                      </span>
-                    ) : (
-                      <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-canvas-muted text-ink-muted">
-                        {sub.type}
-                      </span>
-                    )}
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-canvas-muted text-ink-muted">
-                      {sub.type}
-                    </span>
-                  </div>
-                  <h4 className="font-semibold text-ink mt-1.5 leading-snug" title={sub.courseTitle}>
-                    {sub.courseTitle}
-                  </h4>
-                  <div className="flex items-center gap-2 mt-1 text-[10px] font-mono text-ink-muted">
-                    <span>L:T:P: {sub.ltp || (sub.type?.toLowerCase().includes('lab') ? '0:0:2' : '3:0:0')}</span>
-                    <span>•</span>
-                    <span>Credits: {sub.credits || 3}</span>
-                    <span>•</span>
-                    <span>{sub.hoursPerWeek}h/wk</span>
-                  </div>
-                </div>
+            {filteredSubjects.map((sub) => {
+              const isAllocated = Boolean(
+                sub.assignedFaculty && sub.assignedFaculty.trim() && sub.assignedFaculty !== 'Unassigned'
+              );
+              const assignedFac = isAllocated
+                ? departmentFaculty.find((f) => f.name === sub.assignedFaculty) ||
+                  crossDeptEligibleFaculty.find((f) => f.name === sub.assignedFaculty)
+                : undefined;
+              const teachingHrs = assignedFac ? assignedFac.theoryHours + assignedFac.labHours : 0;
+              const duties = assignedFac ? assignedFac.additionalDuties.reduce((a, b) => a + b.hours, 0) : 0;
+              const totalFacLoad = assignedFac ? teachingHrs + assignedFac.basicScienceHours + duties : 0;
 
-                <div className="pt-2 border-t border-border-subtle space-y-1.5">
-                  <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-light">
-                    Allocate to Faculty:
-                  </label>
-                  <div className="flex items-center gap-1.5">
-                    <select
-                      value=""
-                      disabled={isSaving || !canPersistToBackend}
-                      onChange={(e) => {
-                        if (e.target.value) {
-                          handleFacultyChange(sub.id, e.target.value, sub.courseCode);
-                        }
-                      }}
-                      className="w-full px-2 py-1 text-xs bg-canvas rounded border border-border-beige text-ink font-semibold focus:outline-none focus:border-primary disabled:opacity-60"
-                    >
-                      <option value="">Select Faculty to Allocate...</option>
-                      {eligibleFaculty.map((fac) => (
-                        <option key={fac.id} value={fac.name}>
-                          {fac.name} ({fac.designation.split(' ')[0]})
-                        </option>
-                      ))}
-                    </select>
-                    <button
-                      type="button"
-                      onClick={() => handleEditSubject(sub)}
-                      className="p-1 text-ink-muted hover:text-primary rounded hover:bg-canvas transition-colors flex-shrink-0"
-                      title="Edit Course Details"
-                    >
-                      <Edit2 className="w-3.5 h-3.5" />
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDeleteSubject(sub.id, sub.courseTitle)}
-                      className="p-1 text-ink-muted hover:text-rose-600 rounded hover:bg-canvas transition-colors flex-shrink-0"
-                      title="Delete Course"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
+              return (
+                <div
+                  key={sub.id}
+                  className="p-3 bg-canvas-paper rounded border border-border-beige hover:border-primary shadow-crisp-sm flex flex-col justify-between transition-all space-y-2 text-xs"
+                >
+                  <div>
+                    <div className="flex items-start justify-between gap-2">
+                      {sub.courseCode ? (
+                        <span className="font-mono font-bold text-primary text-xs bg-primary-subtle px-2 py-0.5 rounded">
+                          {sub.courseCode}
+                        </span>
+                      ) : (
+                        <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-canvas-muted text-ink-muted">
+                          {sub.type}
+                        </span>
+                      )}
+                      <div className="flex items-center gap-1">
+                        {isAllocated ? (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 font-semibold">
+                            ALLOCATED
+                          </span>
+                        ) : (
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-300 font-semibold">
+                            UNASSIGNED
+                          </span>
+                        )}
+                        <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-canvas-muted text-ink-muted">
+                          {sub.type}
+                        </span>
+                      </div>
+                    </div>
+                    <h4 className="font-semibold text-ink mt-1.5 leading-snug" title={sub.courseTitle}>
+                      {sub.courseTitle}
+                    </h4>
+                    <div className="flex items-center gap-2 mt-1 text-[10px] font-mono text-ink-muted">
+                      <span>L:T:P: {sub.ltp || (sub.type?.toLowerCase().includes('lab') ? '0:0:2' : '3:0:0')}</span>
+                      <span>•</span>
+                      <span>Credits: {sub.credits !== undefined && sub.credits !== null ? sub.credits : sub.type?.toLowerCase().includes('lab') ? 1.5 : 3}</span>
+                      <span>•</span>
+                      <span>{sub.hoursPerWeek}h/wk</span>
+                    </div>
+                    {isAllocated && (
+                      <div className="mt-1.5 text-[11px] font-medium text-emerald-800">
+                        Faculty: <span className="font-semibold">{sub.assignedFaculty}</span>
+                        {assignedFac && (
+                          <span className="ml-1.5 text-[10px] font-mono text-ink-muted">
+                            ({totalFacLoad} / {assignedFac.maxHours}h)
+                          </span>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="pt-2 border-t border-border-subtle space-y-1.5">
+                    <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-light">
+                      {isAllocated ? 'Assigned Faculty:' : 'Allocate to Faculty:'}
+                    </label>
+                    <div className="flex items-center gap-1.5">
+                      <select
+                        value={isAllocated ? sub.assignedFaculty : ''}
+                        disabled={isSaving || !canPersistToBackend}
+                        onChange={(e) => handleFacultyChange(sub.id, e.target.value, sub.courseCode)}
+                        className="w-full px-2 py-1 text-xs bg-canvas rounded border border-border-beige text-ink font-semibold focus:outline-none focus:border-primary disabled:opacity-60"
+                      >
+                        <option value="">Unassigned</option>
+                        {getEligibleFacultyForSubject(sub).map((fac) => (
+                          <option key={fac.id} value={fac.name}>
+                            {fac.name} ({fac.designation.split(' ')[0]}{isCrossDeptSubject(sub) && fac.department ? ` - ${fac.department.replace('dept_', '').toUpperCase()}` : ''})
+                          </option>
+                        ))}
+                      </select>
+                      {isAllocated && (
+                        <button
+                          type="button"
+                          onClick={() => handleFacultyChange(sub.id, '', sub.courseCode)}
+                          className="p-1 text-ink-muted hover:text-amber-600 rounded hover:bg-canvas transition-colors flex-shrink-0"
+                          title="Unassign Faculty"
+                        >
+                          <UserMinus className="w-3.5 h-3.5" />
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => handleEditSubject(sub)}
+                        className="p-1 text-ink-muted hover:text-primary rounded hover:bg-canvas transition-colors flex-shrink-0"
+                        title="Edit Course Details"
+                      >
+                        <Edit2 className="w-3.5 h-3.5" />
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteSubject(sub.id, sub.courseTitle)}
+                        className="p-1 text-ink-muted hover:text-rose-600 rounded hover:bg-canvas transition-colors flex-shrink-0"
+                        title="Delete Course"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
                 </div>
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </div>

@@ -13,16 +13,10 @@ export const DeanHeader: React.FC<DeanHeaderProps> = ({
   onOpenMobileSidebar,
 }) => {
   const getTabTitle = (tab: DeanTab) => {
-    switch (tab) {
-      case 'subject-allocation':
-        return 'Subject & Faculty Allocation';
-      case 'timetable-editor':
-        return 'Timetable Editor';
-      case 'final-timetables':
-        return 'Final Timetables';
-      default:
-        return 'Dean Academic Platform';
+    if (tab === 'final-verification') {
+      return 'Final Timetable Verification';
     }
+    return 'Institutional Classrooms & Laboratories';
   };
 
   return (

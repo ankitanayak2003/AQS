@@ -31,7 +31,7 @@ def _assert_subject_write_access(auth_ctx: AuthContext, department_id: Optional[
             return
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
-            detail="Access denied: Only Dean, Admin, or Basic Science Coordinator (for Math/Physics/Chemistry) can manage departmentless subjects.",
+            detail="Access denied: Only Institutional Admin or Basic Science Coordinator (for Math/Physics/Chemistry) can manage departmentless subjects.",
         )
     check_department_access(auth_ctx, department_id)
 
@@ -80,18 +80,34 @@ async def list_subjects(
     department_id: Optional[str] = None,
     semester: Optional[int] = Query(default=None, ge=1, le=8),
     cycle: Optional[str] = Query(default=None, description="Cycle name, e.g. Physics, Chemistry, Both"),
+    stream: Optional[str] = Query(default=None, description="Academic stream, e.g. CSE, EEE, ME"),
     subject_type: Optional[SubjectType] = None,
     limit: int = Query(default=1000, ge=1, le=2000),
     offset: int = Query(default=0, ge=0),
     auth_ctx: AuthContext = Depends(get_current_user_context),
 ):
     """Lists subjects filtered by department, semester, and type with Cache-Aside optimization."""
+    if auth_ctx.is_dean:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Dean role is restricted to Institutional Classrooms & Laboratories management.",
+        )
     actual_offset = getattr(offset, "default", offset) if not isinstance(offset, int) else offset
     actual_limit = getattr(limit, "default", limit) if not isinstance(limit, int) else limit
     actual_semester = getattr(semester, "default", semester) if not isinstance(semester, int) and semester is not None else semester
     actual_cycle = getattr(cycle, "default", cycle) if not isinstance(cycle, str) and cycle is not None else cycle
     if not isinstance(actual_cycle, str):
         actual_cycle = None
+    actual_stream = getattr(stream, "default", stream) if not isinstance(stream, str) and stream is not None else stream
+    if not isinstance(actual_stream, str):
+        actual_stream = None
+
+    from app.services.academic_resolution import validate_cycle_value, validate_stream_value
+    try:
+        actual_cycle = validate_cycle_value(actual_cycle, allow_both=True)
+        actual_stream = validate_stream_value(actual_stream)
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
     filters = {}
     is_bs_unscoped = False
@@ -124,7 +140,7 @@ async def list_subjects(
         filters["subject_type"] = subject_type.value
 
     cache_key = None
-    if actual_offset == 0 and not subject_type and not actual_cycle and not is_bs_unscoped and not is_dept_scoped:
+    if actual_offset == 0 and not subject_type and not actual_cycle and not actual_stream and not is_bs_unscoped and not is_dept_scoped:
         effective_dept = filters.get("department_id")
         cache_key = cache_manager.key_subjects_list(
             department_id=effective_dept, semester=actual_semester, scope_role=auth_ctx.role.value
@@ -138,32 +154,32 @@ async def list_subjects(
         all_subs = await subject_repository.list_all(filters={"semester": actual_semester} if actual_semester else None, limit=1000, offset=0)
         results = [
             s for s in all_subs
-            if is_basic_science_subject_doc(s) or (s.get("semester") in (1, 2)) or (s.get("department_id") in BASIC_SCIENCE_DEPARTMENTS) or s.get("cycle") or s.get("cycles")
+            if is_basic_science_subject_doc(s) or (s.get("department_id") in BASIC_SCIENCE_DEPARTMENTS) or bool(s.get("cycle")) or bool(s.get("cycles"))
         ]
         if actual_semester:
             results = [s for s in results if s.get("semester") == actual_semester]
-        if actual_cycle:
-            norm_cycle = actual_cycle.strip().lower()
-            results = [
-                s for s in results
-                if norm_cycle in [str(c).lower() for c in s.get("cycles", [])]
-                or str(s.get("cycle", "")).lower() == norm_cycle
-                or str(s.get("cycle", "")).lower() == "both"
-            ]
+        if actual_cycle or actual_stream:
+            from app.services.academic_resolution import filter_subjects_for_section_metadata
+            results = filter_subjects_for_section_metadata(
+                results,
+                semester=actual_semester,
+                cycle=actual_cycle,
+                stream=actual_stream,
+            )["subjects"]
         if subject_type:
             results = [s for s in results if s.get("course_type") == subject_type.value or s.get("subject_type") == subject_type.value]
         return results[actual_offset : actual_offset + actual_limit]
 
     results = await subject_repository.list_all(filters=filters, limit=actual_limit, offset=actual_offset)
 
-    if actual_cycle:
-        norm_cycle = actual_cycle.strip().lower()
-        results = [
-            s for s in results
-            if norm_cycle in [str(c).lower() for c in s.get("cycles", [])]
-            or str(s.get("cycle", "")).lower() == norm_cycle
-            or str(s.get("cycle", "")).lower() == "both"
-        ]
+    if actual_cycle or actual_stream:
+        from app.services.academic_resolution import filter_subjects_for_section_metadata
+        results = filter_subjects_for_section_metadata(
+            results,
+            semester=actual_semester,
+            cycle=actual_cycle,
+            stream=actual_stream,
+        )["subjects"]
 
     if is_dept_scoped and target_dept:
         # Also include subjects that are allotted to this department for curriculum coverage (e.g. Mathematics, Shared CSE, Humanities)
@@ -183,11 +199,16 @@ async def list_subjects(
                             results.append(sub)
                             existing_ids.add(sub_id)
 
-        # Include service department subjects (Math, Humanities) matching the requested semester
-        if actual_semester and actual_semester >= 3:
+        # Include service department subjects (Math, Humanities) matching Sem 3-8
+        if actual_semester is None or actual_semester >= 3:
             for s_dept in ("dept_math", "dept_humanities"):
-                service_subs = await subject_repository.list_all(filters={"department_id": s_dept, "semester": actual_semester}, limit=100)
+                svc_filters = {"department_id": s_dept}
+                if actual_semester is not None:
+                    svc_filters["semester"] = actual_semester
+                service_subs = await subject_repository.list_all(filters=svc_filters, limit=100)
                 for s_sub in service_subs:
+                    if int(s_sub.get("semester") or 0) < 3:
+                        continue
                     if s_sub.get("id") not in existing_ids:
                         if not subject_type or s_sub.get("course_type") == subject_type.value or s_sub.get("subject_type") == subject_type.value:
                             results.append(s_sub)
@@ -204,6 +225,17 @@ async def get_subject(
     auth_ctx: AuthContext = Depends(get_current_user_context),
 ):
     """Fetches subject details by ID with role and department verification and Cache-Aside optimization."""
+    if auth_ctx.is_dean:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Access denied: Dean role is restricted to Institutional Classrooms & Laboratories management.",
+        )
+    if not auth_ctx.is_admin and not auth_ctx.is_basic_science_coordinator:
+        if not auth_ctx.department_id or not str(auth_ctx.department_id).strip():
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail="Department access violation: Caller has no assigned department.",
+            )
     cache_key = cache_manager.key_subject_detail(subject_id)
     subject = await cache_manager.get(cache_key)
     if subject is None:

@@ -20,3 +20,5 @@ class HealthResponse(BaseModel):
     timestamp: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
     firebase: FirebaseStatusSchema
     solver_available: bool = Field(description="True if Google OR-Tools CP-SAT is available in the environment")
+    cache_backend: Optional[str] = Field(default=None, description="Active cache backend ('redis' or 'memory_fallback')")
+    redis_connected: Optional[bool] = Field(default=None, description="True if Redis server is connected")

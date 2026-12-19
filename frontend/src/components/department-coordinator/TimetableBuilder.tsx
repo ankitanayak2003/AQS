@@ -1,6 +1,5 @@
 import React, { useState, useRef } from 'react';
 import {
-  Lock,
   Plus,
   Trash2,
   AlertCircle,
@@ -15,10 +14,7 @@ export const TimetableBuilder: React.FC = () => {
     timetableEntries,
     addTimetableEntry,
     removeTimetableEntry,
-    basicScienceStatus,
   } = useWorkflow();
-
-  const isGated = basicScienceStatus !== 'LOCKED';
 
   const [selectedSection, setSelectedSection] = useState('AIDS - 3A');
   const [activeCellModal, setActiveCellModal] = useState<{
@@ -44,14 +40,9 @@ export const TimetableBuilder: React.FC = () => {
   const periods = [1, 2, 3, 4, 5, 6, 7];
 
   const handleCellClick = (day: typeof days[0], period: number) => {
-    if (isGated) return;
     const existing = timetableEntries.find(
       (e) => e.day === day && e.period === period && e.section === selectedSection
     );
-    if (existing?.isLockedSlot) {
-      alert(`This slot is locked by ${existing.lockedStage || 'Institutional Dean'}: "${existing.lockedReason}" and cannot be modified.`);
-      return;
-    }
 
     setActiveCellModal({ day, period });
     if (existing) {
@@ -115,7 +106,7 @@ export const TimetableBuilder: React.FC = () => {
               Visual Timetable Builder &amp; Slot Assigner
             </h2>
             <p className="text-xs text-ink-muted mt-1 max-w-xl leading-relaxed">
-              Click any open period cell to assign lectures, laboratories, or electives. Locked institutional assignments are highlighted and protected from editing.
+              Click any period cell to assign lectures, laboratories, or electives.
             </p>
           </div>
 
@@ -150,10 +141,6 @@ export const TimetableBuilder: React.FC = () => {
         </div>
 
         <div className="flex items-center gap-4 text-xs font-mono text-ink-light">
-          <span className="flex items-center gap-1.5">
-            <span className="w-3 h-3 rounded bg-amber-50 border border-amber-300" />
-            <span>Dean Locked Block</span>
-          </span>
           <span className="flex items-center gap-1.5">
             <span className="w-3 h-3 rounded bg-primary-subtle border border-primary/30" />
             <span>Dept Lecture</span>
@@ -224,34 +211,17 @@ export const TimetableBuilder: React.FC = () => {
                       );
                     }
 
-                    const isInstitutional = entry.isLockedSlot;
-
                     return (
                       <td
                         key={p}
                         onClick={() => handleCellClick(day, p)}
-                        className={`p-2 border-l border-border-beige cursor-pointer transition-all ${
-                          isInstitutional
-                            ? 'bg-amber-50/80 border-amber-300 text-amber-950 hover:bg-amber-100/80'
-                            : 'bg-primary-subtle/30 hover:bg-primary-subtle/60'
-                        }`}
-                        title={
-                          isInstitutional
-                            ? `Locked: ${entry.lockedReason}`
-                            : `Click to edit ${entry.courseCode}`
-                        }
+                        className="p-2 border-l border-border-beige cursor-pointer transition-all bg-primary-subtle/30 hover:bg-primary-subtle/60"
+                        title={`Click to edit ${entry.courseCode}`}
                       >
                         <div className="flex items-center justify-between">
-                          <span
-                            className={`font-mono font-bold text-[11px] ${
-                              isInstitutional ? 'text-amber-900' : 'text-primary'
-                            }`}
-                          >
+                          <span className="font-mono font-bold text-[11px] text-primary">
                             {entry.courseCode}
                           </span>
-                          {isInstitutional && (
-                            <Lock className="w-2.5 h-2.5 text-amber-700 flex-shrink-0" />
-                          )}
                         </div>
                         <div className="text-[10px] text-ink truncate max-w-[120px] mx-auto mt-0.5">
                           {entry.courseTitle}

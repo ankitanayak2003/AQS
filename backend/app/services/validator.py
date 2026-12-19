@@ -18,6 +18,19 @@ from app.models.entities import (
 from app.schemas.entities import TimetableValidationResponse
 
 
+def _is_shared_common_event(slot_a: TimetableSlot, slot_b: TimetableSlot) -> bool:
+    """Returns True when two different timetables share the exact same institution-wide common event."""
+    if slot_a.timetable_id == slot_b.timetable_id:
+        return False
+    a_evt = getattr(slot_a, "common_event_id", None)
+    b_evt = getattr(slot_b, "common_event_id", None)
+    if a_evt and b_evt and a_evt == b_evt:
+        return True
+    a_type = str(getattr(slot_a, "session_type", "") or "").upper()
+    b_type = str(getattr(slot_b, "session_type", "") or "").upper()
+    return a_type == "NSS" and b_type == "NSS"
+
+
 class ScheduleValidationEngine:
     """Rigorous constraint validator for timetable grids."""
 
@@ -46,20 +59,40 @@ class ScheduleValidationEngine:
         lab_schedule = defaultdict(list)      # (lab_id, day, slot_number) -> [slot]
         section_schedule = defaultdict(list)  # (day, slot_number, batch) -> [slot]
         practical_sessions = defaultdict(list)  # practical_session_id -> [slots]
-        faculty_hours = defaultdict(int)
+        faculty_hours: Dict[str, float] = defaultdict(float)
+        faculty_daily_lectures: Dict[tuple[str, str], int] = defaultdict(int)
 
         # Faculty session type index for adjacency checks: (faculty_id, day, period) -> is_lab
         faculty_period_types = {}
 
+        from app.services.workload_service import compute_effective_session_workload
+
         # 1. Index external department slots (e.g. Basic Science faculty teaching in other branches)
         if external_department_slots:
             for ex_slot in external_department_slots:
-                faculty_schedule[(ex_slot.faculty_id, ex_slot.day, ex_slot.slot_number)].append(ex_slot)
-                faculty_hours[ex_slot.faculty_id] += 1
-                if ex_slot.room_id:
-                    room_schedule[(ex_slot.room_id, ex_slot.day, ex_slot.slot_number)].append(ex_slot)
-                if ex_slot.lab_id:
-                    lab_schedule[(ex_slot.lab_id, ex_slot.day, ex_slot.slot_number)].append(ex_slot)
+                ex_is_lab = bool(getattr(ex_slot, "is_lab", False) or ex_slot.lab_id)
+                ex_dur = max(1, int(getattr(ex_slot, "duration_slots", 1) or 1))
+                ex_eff = compute_effective_session_workload(ex_dur, is_lab=ex_is_lab)
+                ex_team: List[str] = []
+                if ex_slot.faculty_id and str(ex_slot.faculty_id).strip() not in ("", "fac_unassigned", "Unassigned"):
+                    ex_team.append(ex_slot.faculty_id)
+                for cf in getattr(ex_slot, "co_faculty_ids", None) or []:
+                    if cf and str(cf).strip() not in ("", "fac_unassigned", "Unassigned") and cf not in ex_team:
+                        ex_team.append(cf)
+                for ex_fid in ex_team:
+                    faculty_hours[ex_fid] += ex_eff
+                    ex_stype = str(getattr(ex_slot, "session_type", None) or "THEORY").upper()
+                    if not ex_is_lab and ex_stype == "THEORY":
+                        ex_day_str = ex_slot.day.value if hasattr(ex_slot.day, "value") else str(ex_slot.day).upper()
+                        faculty_daily_lectures[(ex_fid, ex_day_str)] += ex_dur
+                for step in range(ex_dur):
+                    ex_occ_p = int(ex_slot.slot_number) + step
+                    for ex_fid in ex_team:
+                        faculty_schedule[(ex_fid, ex_slot.day, ex_occ_p)].append(ex_slot)
+                    if ex_slot.room_id:
+                        room_schedule[(ex_slot.room_id, ex_slot.day, ex_occ_p)].append(ex_slot)
+                    if ex_slot.lab_id:
+                        lab_schedule[(ex_slot.lab_id, ex_slot.day, ex_occ_p)].append(ex_slot)
 
         # 2. Process all current timetable slots
         for slot in slots:
@@ -71,45 +104,97 @@ class ScheduleValidationEngine:
             sub_title = sub.course_name if sub else slot.subject_id
             fac_name = fac.name if fac else slot.faculty_id
 
-            # Lunch Period Check
-            if slot.slot_number == lunch_period:
+            f_dur = getattr(slot, "duration_slots", 1) or 1
+            # In the 7-period institutional grid (lunch_period == 5), Tea Break sits between Period 2 and Period 3,
+            # and Lunch Break sits between Period 4 and Period 5. Neither break may be crossed by multi-period sessions.
+            if lunch_period == 5:
+                if f_dur > 1 and slot.slot_number <= 2 and (slot.slot_number + f_dur - 1) >= 3:
+                    clashes.append({
+                        "type": "TEA_BREAK_VIOLATION",
+                        "severity": "ERROR",
+                        "slot_id": slot.id,
+                        "message": f"Multi-period session for '{sub_title}' crosses institutional tea break between Period 2 and Period 3.",
+                    })
+                if f_dur > 1 and slot.slot_number <= 4 and (slot.slot_number + f_dur - 1) >= 5:
+                    clashes.append({
+                        "type": "LUNCH_PERIOD_VIOLATION",
+                        "severity": "ERROR",
+                        "slot_id": slot.id,
+                        "message": f"Multi-period session for '{sub_title}' crosses institutional lunch break between Period 4 and Period 5.",
+                    })
+            elif slot.slot_number == lunch_period:
                 clashes.append({
                     "type": "LUNCH_PERIOD_VIOLATION",
                     "severity": "ERROR",
                     "slot_id": slot.id,
                     "message": f"Session for '{sub_title}' scheduled during institutional lunch break (Period {lunch_period}).",
                 })
-
-            f_dur = getattr(slot, "duration_slots", 1) or 1
             is_lab_sess = bool(getattr(slot, "is_lab", False) or slot.lab_id)
-            faculty_hours[slot.faculty_id] += f_dur
+            eff_sess_wl = compute_effective_session_workload(f_dur, is_lab=is_lab_sess)
+            slot_fac_team: List[str] = []
+            if slot.faculty_id and str(slot.faculty_id).strip() not in ("", "fac_unassigned", "Unassigned"):
+                slot_fac_team.append(slot.faculty_id)
+            for cf in getattr(slot, "co_faculty_ids", None) or []:
+                if cf and str(cf).strip() not in ("", "fac_unassigned", "Unassigned") and cf not in slot_fac_team:
+                    slot_fac_team.append(cf)
+            for t_fid in slot_fac_team:
+                faculty_hours[t_fid] += eff_sess_wl
+                stype = str(getattr(slot, "session_type", None) or ("LAB" if is_lab_sess else "THEORY")).upper()
+                if not is_lab_sess and stype == "THEORY":
+                    day_str = slot.day.value if hasattr(slot.day, "value") else str(slot.day).upper()
+                    faculty_daily_lectures[(t_fid, day_str)] += int(f_dur)
 
             for step in range(f_dur):
                 current_p = slot.slot_number + step
-                faculty_period_types[(slot.faculty_id, slot.day.value, current_p)] = is_lab_sess
-
-                # Check Faculty Double-Booking
-                f_key = (slot.faculty_id, slot.day, current_p)
-                existing_f = faculty_schedule[f_key]
-                if existing_f:
+                day_u = slot.day.value if hasattr(slot.day, "value") else str(slot.day).upper()
+                if day_u == "SATURDAY" and current_p > 3:
                     clashes.append({
-                        "type": "FACULTY_DOUBLE_BOOKING",
+                        "type": "SATURDAY_AFTERNOON_VIOLATION",
                         "severity": "ERROR",
-                        "faculty_id": slot.faculty_id,
-                        "day": slot.day.value,
+                        "day": day_u,
                         "slot_number": current_p,
-                        "message": (
-                            f"Faculty '{fac_name}' is double-booked on {slot.day.value} at Period {current_p} "
-                            f"across sessions or departments."
-                        ),
+                        "slot_id": slot.id,
+                        "message": f"Session for '{sub_title}' violates Saturday restriction (Period {current_p} > 3 must remain empty).",
                     })
-                faculty_schedule[f_key].append(slot)
+                slot_stype = str(getattr(slot, "session_type", "") or "").upper()
+                if slot_stype == "NSS" and current_p not in (6, 7):
+                    clashes.append({
+                        "type": "NSS_PERIOD_VIOLATION",
+                        "severity": "ERROR",
+                        "day": day_u,
+                        "slot_number": current_p,
+                        "slot_id": slot.id,
+                        "message": f"NSS session must occupy Periods 6 and 7 (found Period {current_p}).",
+                    })
+                for t_fid in slot_fac_team:
+                    faculty_period_types[(t_fid, slot.day.value, current_p)] = is_lab_sess
+
+                    # Check Faculty Double-Booking (lead and co-faculty)
+                    f_key = (t_fid, slot.day, current_p)
+                    existing_f = faculty_schedule[f_key]
+                    conflicting_f = [ex for ex in existing_f if not _is_shared_common_event(slot, ex)]
+                    if conflicting_f:
+                        tf_prof = faculty_map.get(t_fid)
+                        tf_name = tf_prof.name if tf_prof else t_fid
+                        clashes.append({
+                            "type": "FACULTY_DOUBLE_BOOKING",
+                            "severity": "ERROR",
+                            "faculty_id": t_fid,
+                            "day": slot.day.value,
+                            "slot_number": current_p,
+                            "message": (
+                                f"Faculty '{tf_name}' is double-booked on {slot.day.value} at Period {current_p} "
+                                f"across sessions or departments."
+                            ),
+                        })
+                    faculty_schedule[f_key].append(slot)
 
                 # Check Classroom Double-Booking
                 if slot.room_id:
                     r_key = (slot.room_id, slot.day, current_p)
                     existing_r = room_schedule[r_key]
-                    if existing_r:
+                    conflicting_r = [ex for ex in existing_r if not _is_shared_common_event(slot, ex)]
+                    if conflicting_r:
                         rm_name = rm.name if rm else slot.room_id
                         clashes.append({
                             "type": "ROOM_DOUBLE_BOOKING",
@@ -158,20 +243,27 @@ class ScheduleValidationEngine:
                             "message": f"Batch size ({batch_size}) exceeds laboratory '{lb.name}' capacity ({lb.capacity}).",
                         })
 
-            # Check Student Batch Conflicts
+            # Check Student Batch / Whole-Section Conflicts across all occupied periods
             batch_id = slot.batch or "WHOLE_SECTION"
-            s_key = (slot.day, slot.slot_number, batch_id)
-            existing_s = section_schedule[s_key]
-            if existing_s:
-                clashes.append({
-                    "type": "BATCH_OVERLAP",
-                    "severity": "ERROR",
-                    "day": slot.day.value,
-                    "slot_number": slot.slot_number,
-                    "batch": batch_id,
-                    "message": f"Student batch '{batch_id}' has overlapping sessions on {slot.day.value} Period {slot.slot_number}.",
-                })
-            section_schedule[s_key].append(slot)
+            for step in range(f_dur):
+                current_p = slot.slot_number + step
+                s_key = (slot.day, current_p, batch_id)
+                existing_s = section_schedule[s_key]
+                overlap_whole = section_schedule[(slot.day, current_p, "WHOLE_SECTION")] if batch_id != "WHOLE_SECTION" else []
+                overlap_batches = (
+                    section_schedule[(slot.day, current_p, "B1")] + section_schedule[(slot.day, current_p, "B2")]
+                    if batch_id == "WHOLE_SECTION" else []
+                )
+                if existing_s or overlap_whole or overlap_batches:
+                    clashes.append({
+                        "type": "BATCH_OVERLAP",
+                        "severity": "ERROR",
+                        "day": slot.day.value,
+                        "slot_number": current_p,
+                        "batch": batch_id,
+                        "message": f"Section/batch '{batch_id}' has overlapping sessions on {slot.day.value} Period {current_p}.",
+                    })
+                section_schedule[s_key].append(slot)
 
             # If slot is whole class, check clash with any active sub-batch
             if batch_id == "WHOLE_SECTION":
@@ -186,8 +278,10 @@ class ScheduleValidationEngine:
                             "message": f"Whole class lecture collides with parallel practical batch '{b_name}'.",
                         })
 
-            # Track practical sessions for consecutive period checks
+            # Track practical and NSS sessions for consecutive period checks
             if slot.is_lab and slot.practical_session_id:
+                practical_sessions[slot.practical_session_id].append(slot)
+            elif getattr(slot, "session_type", None) == "NSS" and slot.practical_session_id:
                 practical_sessions[slot.practical_session_id].append(slot)
 
             # Unresolved Laboratory Allocation Check
@@ -310,14 +404,40 @@ class ScheduleValidationEngine:
             desig = getattr(fac, "designation", None)
             custom_max = getattr(fac, "max_weekly_hours", None)
             max_h = get_designation_max_hours(getattr(desig, "value", str(desig or "")), custom_max)
-            if total_h > max_h:
+            duty_hours = sum(
+                float(duty.get("duty_hours_per_week") or duty.get("hours", 0.0))
+                for duty in (institutional_duties or [])
+                if duty.get("is_active", True) and duty.get("faculty_id") == fac_id
+            )
+            allowed_hours = max(0.0, max_h - duty_hours)
+            if total_h > allowed_hours:
                 clashes.append({
                     "type": "FACULTY_OVERLOAD",
-                    "severity": "WARNING",
+                    "severity": "ERROR",
                     "faculty_id": fac_id,
                     "total_hours": total_h,
-                    "max_hours": max_h,
-                    "message": f"Faculty '{fac.name if fac else fac_id}' is assigned {total_h} hours, exceeding maximum workload limit ({max_h}h).",
+                    "max_hours": allowed_hours,
+                    "message": (
+                        f"Faculty '{fac.name if fac else fac_id}' is assigned {total_h} hours, "
+                        f"exceeding the available weekly workload limit ({allowed_hours:g}h)."
+                    ),
+                })
+
+        # 6b. Check Daily Theory Lecture Limit (max 3 theory/lecture hours per faculty per day)
+        for (fac_id, day_val), lec_hours in faculty_daily_lectures.items():
+            if lec_hours > 3:
+                fac = faculty_map.get(fac_id)
+                clashes.append({
+                    "type": "THEORY_DAILY_LIMIT_EXCEEDED",
+                    "severity": "ERROR",
+                    "faculty_id": fac_id,
+                    "day": day_val,
+                    "lecture_hours": lec_hours,
+                    "max_daily_lectures": 3,
+                    "message": (
+                        f"Faculty '{fac.name if fac else fac_id}' has {lec_hours} theory lecture hours on {day_val}, "
+                        "exceeding the maximum of 3 lecture hours per day."
+                    ),
                 })
 
         # 7. Check Dean-Locked Slots Preservation

@@ -6,7 +6,7 @@ eligibility resolution for timetable generators and editors, and real-time clash
 
 from typing import List, Optional, Dict, Any
 from fastapi import APIRouter, Depends, Query, status, HTTPException
-from app.models.entities import Room, RoomType, OwnershipType, DayOfWeek, utc_now_iso, UserRole
+from app.models.entities import Room, RoomType, OwnershipType, DayOfWeek, utc_now_iso, UserRole, TimetableStatus
 from app.schemas.entities import RoomCreate, RoomUpdate
 from app.repositories import (
     room_repository,
@@ -20,7 +20,9 @@ from app.core.realtime import realtime_broadcaster
 from app.core.dependencies import (
     require_dean_or_admin,
     require_coordinator_or_admin,
+    get_current_user_context,
     get_optional_user_context,
+    check_department_access,
     BASIC_SCIENCE_DEPARTMENTS,
     AuthContext,
 )
@@ -253,11 +255,12 @@ async def check_room_clash(
     duration: int = Query(default=1, ge=1, le=3, description="Slot duration in periods"),
     academic_year: Optional[str] = None,
     exclude_slot_id: Optional[str] = None,
-    auth_ctx: AuthContext = Depends(get_optional_user_context),
+    auth_ctx: AuthContext = Depends(get_current_user_context),
 ):
     """
     Checks if a facility (classroom or lab) is already occupied at the given day and period.
-    Returns clear clash details and error message if a conflict exists.
+    Requires authentication and enforces parent timetable authorization before exposing
+    unpublished draft timetable metadata.
     """
     clean_rid = room_id.strip()
     target_periods = list(range(period, period + duration))
@@ -293,10 +296,32 @@ async def check_room_clash(
 
         overlap = set(target_periods).intersection(slot_periods)
         if overlap:
-            # Conflict detected! Fetch timetable details for human-readable message
+            # Conflict detected! Verify authorization before exposing parent timetable metadata
             tt_id = slot.get("timetable_id", "")
             tt = await timetable_repository.get_by_id(tt_id) if tt_id else None
-            dept_name = tt.get("department_id", "Dept").replace("dept_", "").upper() if tt else "Section"
+            if academic_year and tt and tt.get("academic_year") and tt.get("academic_year") != academic_year:
+                continue
+
+            is_published = bool(tt and tt.get("status") == TimetableStatus.PUBLISHED.value)
+            if not is_published:
+                if not (auth_ctx.is_admin or auth_ctx.is_dean):
+                    if not auth_ctx.is_coordinator or not tt:
+                        raise HTTPException(
+                            status_code=status.HTTP_403_FORBIDDEN,
+                            detail="Room is occupied by an unpublished schedule outside your authorized scope.",
+                        )
+                    is_first_year = bool(
+                        tt.get("semester") in (1, 2)
+                        or tt.get("cycle")
+                        or tt.get("program_type") == "BASIC_SCIENCE"
+                    )
+                    check_department_access(
+                        auth_ctx,
+                        tt.get("department_id"),
+                        allow_basic_science_first_year=is_first_year,
+                    )
+
+            dept_name = (tt.get("department_id") or "FirstYear").replace("dept_", "").upper() if tt else "Section"
             sem = tt.get("semester", "") if tt else ""
             sec = tt.get("section", "") if tt else ""
             sub_id = slot.get("subject_id", "")

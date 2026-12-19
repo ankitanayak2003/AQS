@@ -13,6 +13,9 @@ firebase-admin>=6.5.0
 # Constraint Satisfaction & Scheduling Optimization
 ortools>=9.10.0
 
+# Redis High-Performance Caching
+redis>=5.0.0
+
 # Optional AI Integration (Google Gemini API)
 google-genai>=0.1.0
 

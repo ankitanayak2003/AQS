@@ -349,8 +349,12 @@ export const FacultyWorkloadPreferencesView: React.FC = () => {
                         </td>
 
                         <td className="py-2.5 px-3 text-center font-mono">
-                          <span className="font-semibold text-ink">{teachingHours}h</span>
-                          <span className="text-[10px] text-ink-light block">({fac.theoryHours}T + {fac.labHours}L)</span>
+                          <span className="font-semibold text-ink">
+                            {fac.hasWorkloadRecord === false ? '—' : `${teachingHours}h`}
+                          </span>
+                          <span className="text-[10px] text-ink-light block">
+                            {fac.hasWorkloadRecord === false ? 'No saved record' : `(${fac.theoryHours}T + ${fac.labHours}L)`}
+                          </span>
                         </td>
 
                         <td className="py-2.5 px-3 text-center font-mono">

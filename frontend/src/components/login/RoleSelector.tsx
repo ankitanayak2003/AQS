@@ -3,13 +3,11 @@ import { ChevronDown, Check } from 'lucide-react';
 import { UserRole } from '../../types/auth';
 
 export const USER_ROLES: { id: UserRole; label: string }[] = [
-  { id: 'Principal', label: 'Principal' },
   { id: 'Dean', label: 'Dean' },
   { id: 'HOD', label: 'HOD' },
   { id: 'Basic Science Coordinator', label: 'Basic Science Coordinator' },
   { id: 'Department Coordinator', label: 'Department Coordinator' },
   { id: 'Faculty', label: 'Faculty' },
-  { id: 'Student', label: 'Student' },
 ];
 
 interface RoleSelectorProps {

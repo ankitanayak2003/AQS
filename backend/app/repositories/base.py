@@ -4,7 +4,7 @@ Provides atomic document creation, query-level pagination, aggregation counting,
 and field protection.
 """
 
-from typing import List, Dict, Any, Optional, Tuple
+from typing import List, Dict, Any, Optional, Sequence, Tuple
 from datetime import datetime, timezone
 import logging
 from app.core.firebase import firebase_manager
@@ -15,10 +15,32 @@ from app.core.exceptions import (
 )
 
 logger = logging.getLogger("faculty_timetable.repository")
+MAX_FIRESTORE_IN_VALUES = 30
+MAX_FIRESTORE_BATCH_GET_IDS = 100
 
 
 def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+_COLLECTION_TO_SCHED_DOMAIN: Dict[str, str] = {
+    "subjects": "subjects",
+    "faculty": "faculty",
+    "allotments": "allotments",
+    "rooms": "facilities",
+    "labs": "facilities",
+    "fixedClassrooms": "facilities",
+    "facultyPreferences": "preferences",
+    "timetables": "timetables",
+    "timetableSlots": "timetables",
+    "workloadRecords": "workload",
+    "commonInstitutionalEvents": "timetables",
+    "institutionalAssignments": "timetables",
+    "academicYears": "config",
+    "softConstraints": "config",
+    "constraintAuditHistory": "config",
+    "institutionalDuties": "config",
+}
 
 
 class BaseFirestoreRepository:
@@ -51,12 +73,41 @@ class BaseFirestoreRepository:
             return data
         return None
 
+    async def get_many_by_ids(self, doc_ids: Sequence[str]) -> List[Optional[Dict[str, Any]]]:
+        """Fetches distinct documents in bounded Firestore BatchGet requests."""
+        unique_ids = list(dict.fromkeys(doc_id for doc_id in doc_ids if doc_id))
+        if not unique_ids:
+            return []
+
+        collection = self._get_collection_ref()
+        db = firebase_manager.get_db()
+        documents: Dict[str, Dict[str, Any]] = {}
+        for start in range(0, len(unique_ids), MAX_FIRESTORE_BATCH_GET_IDS):
+            ids = unique_ids[start : start + MAX_FIRESTORE_BATCH_GET_IDS]
+            references = [collection.document(doc_id) for doc_id in ids]
+            for snapshot in db.get_all(references):
+                if snapshot.exists:
+                    data = snapshot.to_dict() or {}
+                    data["id"] = snapshot.id
+                    documents[snapshot.id] = data
+
+        return [documents.get(doc_id) for doc_id in unique_ids]
+
     async def get_or_raise(self, doc_id: str) -> Dict[str, Any]:
         """Fetch a single document by ID, raising EntityNotFoundError if missing."""
         data = await self.get_by_id(doc_id)
         if not data:
             raise EntityNotFoundError(self.collection_name, doc_id)
         return data
+
+    async def _bump_sched_epoch(self):
+        domain = _COLLECTION_TO_SCHED_DOMAIN.get(self.collection_name)
+        if not domain:
+            return
+        from app.core.cache import cache_manager
+        db = getattr(firebase_manager, "_db", None)
+        db_scope = f"mock_{id(db)}" if (db is not None and db.__class__.__name__ == "MockFirestoreClient") else "prod"
+        await cache_manager.bump_scheduling_epoch(domain, db_scope=db_scope)
 
     async def exists(self, doc_id: str) -> bool:
         """Check whether a document with the given ID exists."""
@@ -96,6 +147,7 @@ class BaseFirestoreRepository:
                 raise DuplicateEntityError(self.collection_name, doc_id)
             raise
 
+        await self._bump_sched_epoch()
         return payload
 
     async def update(self, doc_id: str, updates: Dict[str, Any]) -> Dict[str, Any]:
@@ -122,6 +174,7 @@ class BaseFirestoreRepository:
         # Return merged full document
         updated_doc = doc_ref.get().to_dict()
         updated_doc["id"] = doc_id
+        await self._bump_sched_epoch()
         return updated_doc
 
     async def delete(self, doc_id: str) -> bool:
@@ -137,6 +190,7 @@ class BaseFirestoreRepository:
             raise EntityNotFoundError(self.collection_name, doc_id)
 
         doc_ref.delete()
+        await self._bump_sched_epoch()
         return True
 
     async def list_all(
@@ -188,6 +242,59 @@ class BaseFirestoreRepository:
             results.append(data)
 
         return results
+
+    async def list_all_paginated(
+        self,
+        filters: Optional[Dict[str, Any]] = None,
+        *,
+        in_filter: Optional[Tuple[str, Sequence[Any]]] = None,
+        page_size: int = 100,
+    ) -> List[Dict[str, Any]]:
+        """Fetches every matching document using stable, bounded cursor pages."""
+        if page_size < 1:
+            raise ValueError("page_size must be greater than zero")
+
+        in_values = list(dict.fromkeys(value for value in (in_filter[1] if in_filter else []) if value is not None))
+        if in_filter and not in_values:
+            return []
+
+        value_chunks = [
+            in_values[start : start + MAX_FIRESTORE_IN_VALUES]
+            for start in range(0, len(in_values), MAX_FIRESTORE_IN_VALUES)
+        ] if in_filter else [None]
+        results_by_id: Dict[str, Dict[str, Any]] = {}
+
+        for value_chunk in value_chunks:
+            query = self._get_collection_ref()
+            for field, value in (filters or {}).items():
+                if value is not None:
+                    query = query.where(field, "==", value)
+            if in_filter and value_chunk is not None:
+                query = query.where(in_filter[0], "in", value_chunk)
+            if hasattr(query, "order_by"):
+                query = query.order_by("__name__")
+
+            cursor = None
+            last_cursor_id = None
+            while True:
+                page_query = query
+                if cursor is not None:
+                    page_query = page_query.start_after(cursor)
+                snapshots = list(page_query.limit(page_size).stream())
+                for snapshot in snapshots:
+                    data = snapshot.to_dict() or {}
+                    data["id"] = snapshot.id
+                    results_by_id[snapshot.id] = data
+                if len(snapshots) < page_size:
+                    break
+                cursor = snapshots[-1]
+                if cursor.id == last_cursor_id:
+                    raise RuntimeError(
+                        f"Firestore pagination did not advance for collection '{self.collection_name}'."
+                    )
+                last_cursor_id = cursor.id
+
+        return list(results_by_id.values())
 
     async def count(self, filters: Optional[Dict[str, Any]] = None) -> int:
         """

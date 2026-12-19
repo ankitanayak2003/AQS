@@ -22,6 +22,7 @@ from app.repositories.collections import (
     soft_constraint_repository,
     constraint_audit_repository,
     institutional_duty_repository,
+    common_institutional_event_repository,
     DepartmentRepository,
     AcademicYearRepository,
     SectionRepository,
@@ -42,6 +43,7 @@ from app.repositories.collections import (
     SoftConstraintRepository,
     ConstraintAuditRepository,
     InstitutionalDutyRepository,
+    CommonInstitutionalEventRepository,
 )
 
 __all__ = [
@@ -55,6 +57,7 @@ __all__ = [
     "soft_constraint_repository",
     "constraint_audit_repository",
     "institutional_duty_repository",
+    "common_institutional_event_repository",
     "user_repository",
     "faculty_repository",
     "subject_repository",
@@ -86,4 +89,5 @@ __all__ = [
     "SoftConstraintRepository",
     "ConstraintAuditRepository",
     "InstitutionalDutyRepository",
+    "CommonInstitutionalEventRepository",
 ]

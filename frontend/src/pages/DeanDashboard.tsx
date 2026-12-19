@@ -1,15 +1,13 @@
 import React, { useState } from 'react';
 import { DeanTab } from '../components/dean/DeanSidebar';
 import { DeanHeader } from '../components/dean/DeanHeader';
-import { SubjectFacultyAllocation } from '../components/dean/SubjectFacultyAllocation';
-import { DeanTimetableEditor } from '../components/dean/DeanTimetableEditor';
-import { FinalTimetablesView } from '../components/dean/FinalTimetablesView';
+import { InstitutionalClassroomsAndLabs } from '../components/dean/InstitutionalClassroomsAndLabs';
+import { FinalTimetableVerification } from '../components/dean/FinalTimetableVerification';
 import { RetractableNavBar, NavItem } from '../components/common/RetractableNavBar';
 
 const DEAN_NAV_ITEMS: NavItem[] = [
-  { id: 'subject-allocation', label: 'Subject & Faculty Allocation' },
-  { id: 'timetable-editor', label: 'Timetable Editor' },
-  { id: 'final-timetables', label: 'Final Timetables' },
+  { id: 'classrooms-labs', label: 'Institutional Classrooms & Laboratories' },
+  { id: 'final-verification', label: 'Final Timetable Verification' },
 ];
 
 interface DeanDashboardProps {
@@ -17,8 +15,7 @@ interface DeanDashboardProps {
 }
 
 export const DeanDashboard: React.FC<DeanDashboardProps> = ({ onLogout }) => {
-  // Default landing page after Dean login is strictly Subject & Faculty Allocation
-  const [activeTab, setActiveTab] = useState<DeanTab>('subject-allocation');
+  const [activeTab, setActiveTab] = useState<DeanTab>('classrooms-labs');
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
 
   return (
@@ -39,11 +36,11 @@ export const DeanDashboard: React.FC<DeanDashboardProps> = ({ onLogout }) => {
       />
 
       <main className="flex-1 p-3.5 sm:p-5 lg:p-5 max-w-7xl w-full mx-auto space-y-4">
-        {activeTab === 'subject-allocation' && <SubjectFacultyAllocation />}
-
-        {activeTab === 'timetable-editor' && <DeanTimetableEditor />}
-
-        {activeTab === 'final-timetables' && <FinalTimetablesView />}
+        {activeTab === 'final-verification' ? (
+          <FinalTimetableVerification />
+        ) : (
+          <InstitutionalClassroomsAndLabs />
+        )}
       </main>
     </div>
   );

@@ -1,11 +1,27 @@
 """Timetable master schedules router with CP-SAT generation, validation, and department scoping."""
 
+import asyncio
+import hashlib
+import inspect
 import logging
-from typing import List, Optional, Dict, Any
+import time
+from typing import List, Optional, Dict, Any, Callable, Awaitable, Tuple, Set
 
 logger = logging.getLogger("aqs.timetables")
 from fastapi import APIRouter, Depends, Query, status, HTTPException
-from app.models.entities import Timetable, TimetableStatus, SemesterType, UserRole, Subject, TimetableSlot, DayOfWeek
+from app.models.entities import (
+    Timetable,
+    TimetableStatus,
+    SemesterType,
+    UserRole,
+    Subject,
+    TimetableSlot,
+    DayOfWeek,
+    Room,
+    Lab,
+    FacultySubjectPreference,
+    FacultyProfile,
+)
 from app.schemas.entities import (
     TimetableCreate,
     TimetableUpdate,
@@ -28,13 +44,37 @@ from app.repositories import (
     fixed_classroom_repository,
     soft_constraint_repository,
     institutional_duty_repository,
+    common_institutional_event_repository,
+    institutional_assignment_repository,
+    section_repository,
 )
-from app.services.solver import timetable_solver, resolve_working_days
+from app.services.academic_resolution import (
+    detect_first_year_ambiguity,
+    filter_subjects_for_section_metadata,
+    get_effective_ranked_preferences,
+    build_generation_preference_snapshot,
+    validate_cycle_value,
+    validate_stream_value,
+)
+from app.services.solver import timetable_solver, resolve_working_days, BASIC_SCIENCE_DEPT_IDS
 from app.services.validator import schedule_validator
 from app.services.workload_service import workload_service, determine_semester_type
+from app.services.common_event_service import (
+    classify_subject_priority_role,
+    normalize_common_events_from_sources,
+)
+from app.services.timetable_integrity import schedule_state_fingerprint
+from app.services.constraint_manager import constraint_manager
+from app.core.firebase import firebase_manager
 from app.core.realtime import realtime_broadcaster
 from app.core.config import settings
 from app.core.cache import cache_manager
+from app.core.exceptions import (
+    ConcurrencyConflictError,
+    DuplicateEntityError,
+    EntityNotFoundError,
+    RelationshipValidationError,
+)
 from app.core.dependencies import (
     require_coordinator_or_admin,
     get_optional_user_context,
@@ -46,15 +86,68 @@ from app.core.dependencies import (
 router = APIRouter(prefix="/api/v1/timetables", tags=["Timetables"])
 
 
+def _is_first_year_tt(tt_doc: dict) -> bool:
+    return bool(
+        tt_doc.get("semester") in (1, 2)
+        or tt_doc.get("cycle")
+        or tt_doc.get("program_type") == "BASIC_SCIENCE"
+    )
+
+
+def _is_tt_authorized_for_draft_read(auth_ctx: AuthContext, tt_doc: Optional[dict]) -> bool:
+    if not tt_doc:
+        return False
+    if tt_doc.get("status") == TimetableStatus.PUBLISHED.value:
+        return True
+    if not auth_ctx.is_coordinator:
+        return False
+    if auth_ctx.is_admin:
+        return True
+    try:
+        check_department_access(
+            auth_ctx,
+            tt_doc.get("department_id"),
+            allow_basic_science_first_year=_is_first_year_tt(tt_doc),
+        )
+        return True
+    except HTTPException:
+        return False
+
+
 @router.post("/", response_model=Timetable, status_code=status.HTTP_201_CREATED)
 async def create_timetable(
     payload: TimetableCreate,
     auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
 ):
     """Initializes a master timetable container. Department optional for First Year."""
-    if payload.department_id:
-        check_department_access(auth_ctx, payload.department_id)
-    created = await timetable_repository.create(payload.id, payload.model_dump())
+    if payload.status != TimetableStatus.DRAFT:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="New timetables must start in DRAFT status.",
+        )
+    is_first_year = bool(payload.semester in (1, 2) or getattr(payload, "cycle", None))
+    check_department_access(
+        auth_ctx,
+        payload.department_id,
+        allow_basic_science_first_year=is_first_year,
+    )
+    create_data = payload.model_dump()
+    create_data.update({
+        "status": TimetableStatus.DRAFT.value,
+        "generation_status": "PENDING",
+        "is_complete": False,
+        "required_session_count": None,
+        "scheduled_session_count": None,
+        "unscheduled_session_count": None,
+        "required_hours": None,
+        "scheduled_hours": None,
+        "unscheduled_sessions": [],
+        "unscheduled_reasons": [],
+        "solver_status": None,
+        "generation_diagnostics": None,
+    })
+    created = await timetable_repository.create(payload.id, create_data)
+    await cache_manager.invalidate_timetable(created["id"], payload.department_id)
     return created
 
 
@@ -82,6 +175,11 @@ async def save_timetable_draft(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="timetable_id is required in path or request body",
         )
+    if payload.status != TimetableStatus.DRAFT:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Draft placement saves cannot finalize or publish a timetable.",
+        )
 
     # Enforce First Year rule: semesters 1-2 or cycle timetables must not carry an engineering department
     if payload.cycle and payload.semester not in (1, 2):
@@ -98,9 +196,12 @@ async def save_timetable_draft(
             detail="First Year timetables must have department_id = null and cannot be assigned an engineering department.",
         )
 
-    # Check department access if department_id is set
-    if not is_first_year and payload.department_id:
-        check_department_access(auth_ctx, payload.department_id)
+    # Check department access (First-Year department_id=None only permitted for Basic Science Coordinator / Admin)
+    check_department_access(
+        auth_ctx,
+        payload.department_id,
+        allow_basic_science_first_year=is_first_year,
+    )
 
     draft_data = {
         "academic_year": payload.academic_year,
@@ -108,10 +209,22 @@ async def save_timetable_draft(
         "semester_type": payload.semester_type,
         "department_id": None if is_first_year else payload.department_id,
         "section": payload.section,
+        "cycle": payload.cycle,
         "status": payload.status,
     }
 
     placements_data = [p.model_dump() for p in payload.placements]
+
+    # Collect previously assigned faculty + co-faculty before replacing draft placements
+    previous_slots = await timetable_slot_repository.list_all(
+        filters={"timetable_id": effective_id}, limit=500
+    )
+    affected_faculty = {
+        fid
+        for s in previous_slots
+        for fid in [s.get("faculty_id"), *(s.get("co_faculty_ids") or [])]
+        if fid and str(fid).strip() not in ("", "fac_unassigned", "Unassigned")
+    }
 
     result = await timetable_repository.save_draft_placements(
         timetable_id=effective_id,
@@ -119,9 +232,20 @@ async def save_timetable_draft(
         placements=placements_data,
     )
 
-    # Automatically recalculate and persist authoritative workload for all affected faculty
-    affected_faculty = {p.faculty_id for p in payload.placements if getattr(p, "faculty_id", None)}
-    for fac_id in affected_faculty:
+    # Immediately invalidate timetable/slot Redis caches before workload recalc or SSE broadcast
+    await cache_manager.invalidate_timetable(effective_id, payload.department_id)
+
+    # Automatically recalculate and persist authoritative workload for all affected faculty (lead + co-faculty + removed)
+    for p in payload.placements:
+        p_fac = getattr(p, "faculty_id", None)
+        if p_fac and str(p_fac).strip() not in ("", "fac_unassigned", "Unassigned"):
+            affected_faculty.add(p_fac)
+        for cf in getattr(p, "co_faculty_ids", None) or []:
+            if cf and str(cf).strip() not in ("", "fac_unassigned", "Unassigned"):
+                affected_faculty.add(cf)
+
+    workload_errors: List[str] = []
+    for fac_id in sorted(affected_faculty):
         try:
             await workload_service.recalculate_and_persist_faculty_workload(
                 faculty_id=fac_id,
@@ -129,10 +253,27 @@ async def save_timetable_draft(
                 semester=payload.semester,
                 department_id=payload.department_id,
             )
-        except Exception:
-            pass
+        except Exception as exc:
+            err_msg = f"Workload recalculation failed for faculty={fac_id}: {exc}"
+            logger.error(err_msg)
+            workload_errors.append(err_msg)
 
-    await cache_manager.invalidate_timetable(effective_id, payload.department_id)
+    await cache_manager.invalidate_workload_records()
+
+    realtime_broadcaster.broadcast(
+        "TIMETABLE_SAVED",
+        effective_id,
+        {
+            "timetable_id": effective_id,
+            "department_id": None if is_first_year else payload.department_id,
+            "status": payload.status.value,
+            "slot_count": len(placements_data),
+        },
+    )
+    if workload_errors and isinstance(result, dict):
+        result["workload_warnings"] = workload_errors
+        base_msg = str(result.get("message") or "Draft placements saved.")
+        result["message"] = f"{base_msg} Warning: {'; '.join(workload_errors)}"
     return result
 
 
@@ -164,7 +305,7 @@ async def resolve_academic_year_working_days(
                     norm_id = f"ay_{academic_year.replace('-', '_')}" if not academic_year.startswith("ay_") else academic_year
                     doc = await getter(norm_id)
             if not doc and hasattr(repo, "list_all"):
-                matches = await repo.list_all(filters={"year": academic_year})
+                matches = await repo.list_all_paginated(filters={"year": academic_year})
                 if matches:
                     doc = matches[0]
 
@@ -176,6 +317,57 @@ async def resolve_academic_year_working_days(
     return resolve_working_days(working_days_count=count)
 
 
+async def _parallel_fetch(factories: List[Callable[[], Any]]) -> List[Any]:
+    """
+    Executes synchronous-gRPC repository coroutines concurrently on threadpool workers
+    when a running asyncio loop is present, falling back to sequential coroutine
+    execution inside zero-loop synchronous test trampolines.
+    """
+    if not factories:
+        return []
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        results = []
+        for fn in factories:
+            res = fn()
+            if inspect.isawaitable(res) or hasattr(res, "send"):
+                results.append(await res)
+            else:
+                results.append(res)
+        return results
+
+    def _run_sync(fn: Callable[[], Any]) -> Any:
+        coro = fn()
+        if not (inspect.isawaitable(coro) or hasattr(coro, "send")):
+            return coro
+        stack = [coro]
+        val = None
+        exc = None
+        while stack:
+            cur = stack[-1]
+            try:
+                nxt = cur.throw(exc) if exc else cur.send(val)
+                exc = None
+                val = None
+                if hasattr(nxt, "send"):
+                    stack.append(nxt)
+                else:
+                    stack.pop()
+                    val = nxt
+            except StopIteration as e:
+                stack.pop()
+                val = e.value
+            except Exception as e:
+                stack.pop()
+                exc = e
+                if not stack:
+                    raise exc
+        return val
+
+    return list(await asyncio.gather(*(asyncio.to_thread(_run_sync, fn) for fn in factories)))
+
+
 @router.post("/generate", response_model=TimetableGenerationResponse)
 async def generate_timetable(
     request: TimetableGenerationRequest,
@@ -184,41 +376,334 @@ async def generate_timetable(
     """
     Automatic Timetable Generation using Google OR-Tools CP-SAT.
 
-    1. Retrieves department subjects, active allotments, classrooms, and laboratories.
-    2. Decomposes IPCC subjects into theory lectures and practical laboratory blocks.
-    3. Divides practical subjects into two batches (B1, B2) if section strength exceeds lab capacity.
-    4. Enforces hard constraints: no faculty double-booking, no room/lab collision, 2 consecutive lab periods.
-    5. Preserves Dean-locked institutional assignments.
-    6. Optimizes soft constraints: honors faculty ranked subject preferences (Rank 1 > 2 > 3).
-    7. Saves generated timetable and slots to Firestore repositories.
-    """
-    if request.department_id:
-        check_department_access(auth_ctx, request.department_id)
+    Priority Hierarchy:
+    1. Laboratory subjects (all practicals & batches, strict lab capacity, 1/2/3-faculty teams)
+    2. Synchronized Common Institutional Events (NSS 2-period blocks, Placement)
+    3. Theory lecture subjects (compact daily placement, zero avoidable middle free periods)
+    4. Tutorials & low-priority sessions toward the end of the day
 
-    if request.days is None:
-        request.days = await resolve_academic_year_working_days(
-            academic_year=request.academic_year,
-            working_days_count=getattr(request, "working_days_count", None),
-            explicit_days=None,
-        )
+    Supports dry_run=True to return proposed timetable, validation, and faculty explanations
+    with strictly zero Firestore writes or cache mutations.
+    """
+    is_first_year = bool(request.semester in (1, 2) or getattr(request, "cycle", None))
+    check_department_access(
+        auth_ctx,
+        request.department_id,
+        allow_basic_science_first_year=is_first_year,
+    )
 
     clean_sec = request.section.replace("Section", "").strip()
+    dept_tag = request.department_id.replace("dept_", "") if request.department_id else "firstyear"
+    clean_ay = request.academic_year.replace("-", "_")
+    target_tt_id = f"tt_{clean_ay}_{dept_tag}_sem{request.semester}_sec{clean_sec.lower()}"
+    target_sem_type = determine_semester_type(request.semester)
+    fixed_doc_id = f"fcr_{request.academic_year}_{request.department_id or 'firstyear'}_sem{request.semester}_{clean_sec.lower()}"
 
-    # 1. Fetch active allotments scoped strictly to this specific class
     allot_filters = {
         "academic_year": request.academic_year,
         "semester": request.semester,
     }
-    all_allots = await allotment_repository.list_all(filters=allot_filters)
 
-    # Match section and distinguish subject-owning department from receiving department
+    t_req_start = time.perf_counter()
+    db_obj = getattr(firebase_manager, "_db", None)
+    is_mock_db = db_obj is not None and db_obj.__class__.__name__ == "MockFirestoreClient"
+    db_scope = f"mock_{id(db_obj)}" if is_mock_db else "prod"
+    use_redis = not is_mock_db
+    if use_redis:
+        await cache_manager.ensure_initialized(skip_redis=False)
+
+    cache_hits = 0
+    cache_misses = 0
+    firestore_reads = 0
+
+    epochs = await cache_manager.get_scheduling_epochs(
+        ["config", "allotments", "facilities", "preferences", "subjects", "faculty", "timetables"],
+        db_scope=db_scope,
+        use_redis=use_redis,
+    )
+
+    _MISSING_DOC_SENTINEL = {"__aqs_missing__": True}
+    _NEGATIVE_CACHE_TTL = 120
+    _SCHED_TT_EPOCH_TTL = max(180, settings.CACHE_TTL_TIMETABLE_DRAFT)
+
+    async def _cached_batch_fetch(specs: List[Tuple[str, str, int, Callable[[], Any]]]) -> List[Any]:
+        """Resolves multiple version-keyed inputs via 1 Redis MGET, fetching only misses from Firestore."""
+        nonlocal cache_hits, cache_misses, firestore_reads
+        if not specs:
+            return []
+        keys = [s[0] for s in specs]
+        cached_map = await cache_manager.get_many(keys, use_redis=use_redis)
+        miss_indices = [i for i, k in enumerate(keys) if k not in cached_map]
+        cache_hits += len(specs) - len(miss_indices)
+        cache_misses += len(miss_indices)
+
+        if miss_indices:
+            miss_vals = await _parallel_fetch([specs[i][3] for i in miss_indices])
+            firestore_reads += len(miss_indices)
+            to_store: Dict[str, Tuple[Any, int]] = {}
+            for idx, val in zip(miss_indices, miss_vals):
+                k, ttl = specs[idx][0], specs[idx][2]
+                cached_map[k] = val
+                if val is not None:
+                    to_store[k] = (val, ttl)
+                else:
+                    to_store[k] = (_MISSING_DOC_SENTINEL, min(ttl, _NEGATIVE_CACHE_TTL))
+            if to_store:
+                await cache_manager.set_many(to_store, use_redis=use_redis)
+
+        out = []
+        for k in keys:
+            val = cached_map.get(k)
+            if isinstance(val, dict) and val.get("__aqs_missing__"):
+                val = None
+            out.append(val)
+        return out
+
+    async def _cached_document_batch_fetch(
+        domain: str,
+        epoch: int,
+        document_ids: List[str],
+        ttl_seconds: int,
+        repository: Any,
+    ) -> List[Optional[Dict[str, Any]]]:
+        """Uses per-document cache keys with bounded Firestore BatchGet requests + safe negative caching."""
+        nonlocal cache_hits, cache_misses, firestore_reads
+        unique_ids = list(dict.fromkeys(doc_id for doc_id in document_ids if doc_id))
+        if not unique_ids:
+            return []
+
+        keys = [
+            cache_manager.key_sched(db_scope, domain, epoch, f"item:{doc_id}")
+            for doc_id in unique_ids
+        ]
+        cached_map = await cache_manager.get_many(keys, use_redis=use_redis)
+        missing_indices = [i for i, key in enumerate(keys) if key not in cached_map]
+        cache_hits += len(unique_ids) - len(missing_indices)
+        cache_misses += len(missing_indices)
+        if missing_indices:
+            missing_ids = [unique_ids[i] for i in missing_indices]
+            fetched_groups = await _parallel_fetch([
+                lambda ids=missing_ids: repository.get_many_by_ids(ids)
+            ])
+            fetched = fetched_groups[0]
+            firestore_reads += max(1, (len(missing_ids) + 99) // 100)
+            cache_values: Dict[str, Tuple[Any, int]] = {}
+            for index, value in zip(missing_indices, fetched):
+                key = keys[index]
+                cached_map[key] = value
+                if value is not None:
+                    cache_values[key] = (value, ttl_seconds)
+                else:
+                    cache_values[key] = (_MISSING_DOC_SENTINEL, min(ttl_seconds, _NEGATIVE_CACHE_TTL))
+            if cache_values:
+                await cache_manager.set_many(cache_values, use_redis=use_redis)
+        out: List[Optional[Dict[str, Any]]] = []
+        for key in keys:
+            val = cached_map.get(key)
+            if isinstance(val, dict) and val.get("__aqs_missing__"):
+                val = None
+            out.append(val)
+        return out
+
+    # Phase 1 Parallel Repository Reads with Versioned Redis Cache
+    p1_specs: List[Tuple[str, str, int, Callable[[], Any]]] = []
+    explicit_days = (request.days is not None or getattr(request, "working_days_count", None) is not None)
+    if not explicit_days:
+        ay_key = cache_manager.key_sched(db_scope, "config", epochs["config"], f"ay:{request.academic_year}")
+        p1_specs.append((
+            ay_key, "days", settings.CACHE_TTL_DEPARTMENTS,
+            lambda: resolve_academic_year_working_days(academic_year=request.academic_year),
+        ))
+    p1_specs.extend([
+        (
+            cache_manager.key_sched(db_scope, "allotments", epochs["allotments"], f"ay:{request.academic_year}:sem{request.semester}"),
+            "allots", settings.CACHE_TTL_FACULTY,
+            lambda: allotment_repository.list_all_paginated(filters=allot_filters),
+        ),
+        (
+            cache_manager.key_sched(db_scope, "facilities", epochs["facilities"], "rooms:active"),
+            "rooms", settings.CACHE_TTL_ROOMS,
+            lambda: room_repository.list_all_paginated(filters={"is_active": True, "is_available": True}),
+        ),
+        (
+            cache_manager.key_sched(db_scope, "facilities", epochs["facilities"], "labs:active"),
+            "labs", settings.CACHE_TTL_LABS,
+            lambda: lab_repository.list_all_paginated(filters={"is_active": True, "is_available": True}),
+        ),
+        (
+            cache_manager.key_sched(db_scope, "preferences", epochs["preferences"], f"gen:{request.department_id or 'global'}:{request.academic_year}:sem{request.semester}"),
+            "prefs", settings.CACHE_TTL_PREFERENCES,
+            lambda: subject_preference_repository.get_preferences_for_generation(
+                department_id=request.department_id,
+                academic_year=request.academic_year,
+                semester=request.semester,
+            ),
+        ),
+        (
+            cache_manager.key_sched(db_scope, "sections", epochs.get("sections", 0), f"sec:{request.academic_year}:sem{request.semester}"),
+            "sections", settings.CACHE_TTL_SECTIONS,
+            lambda: section_repository.list_all_paginated(
+                filters={"academic_year": request.academic_year, "semester": request.semester}
+            ),
+        ),
+        (
+            cache_manager.key_sched(db_scope, "timetables", epochs["timetables"], f"list:{request.academic_year}"),
+            "tts", _SCHED_TT_EPOCH_TTL,
+            lambda: timetable_repository.list_all_paginated(filters={"academic_year": request.academic_year}),
+        ),
+        (
+            cache_manager.key_sched(db_scope, "facilities", epochs["facilities"], f"fixed:{request.academic_year}"),
+            "fixed", settings.CACHE_TTL_ROOMS,
+            lambda: fixed_classroom_repository.list_all_paginated(filters={"academic_year": request.academic_year}),
+        ),
+        (
+            cache_manager.key_sched(db_scope, "config", epochs["config"], f"soft:{request.department_id or 'global'}:fy{int(request.semester in (1, 2))}:dr{int(request.dry_run)}"),
+            "soft", settings.CACHE_TTL_PREFERENCES,
+            lambda: (
+                soft_constraint_repository.get_active_constraints(
+                    department_id=request.department_id,
+                    is_first_year=(request.semester in (1, 2)),
+                )
+                if request.dry_run
+                else constraint_manager.get_active_constraints(
+                    department_id=request.department_id,
+                    is_first_year=(request.semester in (1, 2)),
+                )
+            ),
+        ),
+        (
+            cache_manager.key_sched(db_scope, "config", epochs["config"], f"duties:{request.academic_year}"),
+            "duties", settings.CACHE_TTL_PREFERENCES,
+            lambda: institutional_duty_repository.list_all_paginated(
+                filters={"academic_year": request.academic_year, "is_active": True}
+            ),
+        ),
+        (
+            cache_manager.key_sched(db_scope, "timetables", epochs["timetables"], f"cev:{request.academic_year}"),
+            "cev", _SCHED_TT_EPOCH_TTL,
+            lambda: common_institutional_event_repository.list_all_paginated(
+                filters={"academic_year": request.academic_year, "is_active": True}
+            ),
+        ),
+        (
+            cache_manager.key_sched(db_scope, "timetables", epochs["timetables"], f"inst:{request.academic_year}"),
+            "inst", _SCHED_TT_EPOCH_TTL,
+            lambda: institutional_assignment_repository.list_all_paginated(
+                filters={"academic_year": request.academic_year}
+            ),
+        ),
+    ])
+    if request.department_id is not None and request.semester >= 3 and not request.subject_ids:
+        p1_specs.extend([
+            (
+                cache_manager.key_sched(db_scope, "subjects", epochs["subjects"], f"dept:{request.department_id}:sem{request.semester}"),
+                "dept_subs", settings.CACHE_TTL_SUBJECTS,
+                lambda: subject_repository.list_all_paginated(
+                    filters={"department_id": request.department_id, "semester": request.semester}
+                ),
+            ),
+            (
+                cache_manager.key_sched(db_scope, "subjects", epochs["subjects"], f"svc_dept_subs:sem{request.semester}"),
+                "svc_dept_subs", settings.CACHE_TTL_SUBJECTS,
+                lambda: subject_repository.list_all_paginated(
+                    filters={"semester": request.semester},
+                    in_filter=("department_id", ["dept_math", "dept_humanities"]),
+                ),
+            ),
+        ])
+
+    p1_results = await _cached_batch_fetch(p1_specs)
+    p1_by_name = {spec[1]: val for spec, val in zip(p1_specs, p1_results)}
+
+    if explicit_days:
+        resolved_days = resolve_working_days(
+            working_days_count=getattr(request, "working_days_count", None),
+            explicit_days=request.days,
+        )
+    else:
+        raw_days = p1_by_name.get("days") or []
+        resolved_days = [d if isinstance(d, DayOfWeek) else DayOfWeek(str(d).upper()) for d in raw_days]
+
+    all_allots = p1_by_name.get("allots") or []
+    raw_rooms = p1_by_name.get("rooms") or []
+    raw_labs = p1_by_name.get("labs") or []
+    raw_prefs = p1_by_name.get("prefs") or []
+    all_institution_tts = p1_by_name.get("tts") or []
+    existing_fixed = p1_by_name.get("fixed") or []
+    active_constraints = p1_by_name.get("soft") or []
+    duties = p1_by_name.get("duties") or []
+    raw_common_events = p1_by_name.get("cev") or []
+    raw_inst_assignments = p1_by_name.get("inst") or []
+    raw_sections = p1_by_name.get("sections") or []
+
+    fixed_clr_raw = next((fc for fc in existing_fixed if fc.get("id") == fixed_doc_id), None)
+    if fixed_clr_raw is None and not request.dry_run:
+        fixed_clr_raw = (await _parallel_fetch([
+            lambda: fixed_classroom_repository.get_or_create_fixed_classroom(
+                department_id=request.department_id,
+                academic_year=request.academic_year,
+                semester=request.semester,
+                section=clean_sec,
+            )
+        ]))[0]
+        firestore_reads += 1
+
+    if request.days is None:
+        request.days = resolved_days
+
+    if fixed_clr_raw is None:
+        year_str = "year1" if request.semester <= 2 else ("year2" if request.semester <= 4 else ("year3" if request.semester <= 6 else "year4"))
+        dept_label = request.department_id.replace("dept_", "").upper() if request.department_id else "FIRST YEAR"
+        fixed_clr = {
+            "id": fixed_doc_id,
+            "department_id": request.department_id,
+            "academic_year": request.academic_year,
+            "semester": request.semester,
+            "section": clean_sec.upper(),
+            "classroom_id": f"classroom_{dept_tag}_{year_str}_section_{clean_sec.lower()}",
+            "classroom_name": f"Provisional Classroom ({dept_label} Sem {request.semester} Sec {clean_sec.upper()})",
+            "is_provisional": True,
+            "capacity": request.student_count or 60,
+        }
+    else:
+        fixed_clr = fixed_clr_raw
+
+    # Deduplicated subject lookups via cached batch fetch
+    section_allots = [
+        a for a in all_allots
+        if a.get("section", "").replace("Section", "").strip().upper() == clean_sec.upper()
+    ]
+    candidate_sub_ids: List[str] = []
+    seen_cand_sub: Set[str] = set()
+    for a in section_allots:
+        sid = a.get("subject_id")
+        if sid and sid not in seen_cand_sub:
+            candidate_sub_ids.append(sid)
+            seen_cand_sub.add(sid)
+    for sid in (request.subject_ids or []):
+        if sid and sid not in seen_cand_sub:
+            candidate_sub_ids.append(sid)
+            seen_cand_sub.add(sid)
+
+    fetched_subjects = await _cached_document_batch_fetch(
+        "subjects",
+        epochs["subjects"],
+        candidate_sub_ids,
+        settings.CACHE_TTL_SUBJECTS,
+        subject_repository,
+    )
+    dept_curriculum_subs = (p1_by_name.get("dept_subs") or []) + (p1_by_name.get("svc_dept_subs") or [])
+    subject_cache: Dict[str, Dict[str, Any]] = {
+        sid: sdoc for sid, sdoc in zip(candidate_sub_ids, fetched_subjects) if sdoc
+    }
+    for sdoc in dept_curriculum_subs:
+        if sdoc and sdoc.get("id") and sdoc["id"] not in subject_cache:
+            subject_cache[sdoc["id"]] = sdoc
+
+    # Match section allotments and distinguish subject-owning dept vs receiving dept
     allotments = []
     seen_allotment_ids = set()
-    for a in all_allots:
-        a_sec = a.get("section", "").replace("Section", "").strip().upper()
-        if a_sec != clean_sec.upper():
-            continue
-
+    for a in section_allots:
         a_id = a.get("id")
         if a_id and a_id in seen_allotment_ids:
             continue
@@ -233,17 +718,13 @@ async def generate_timetable(
 
         is_match = False
         if not request.department_id:
-            # First Year / Basic Science allocations (semesters 1-2)
             if not allot_dept or allot_dept in (
                 "dept_basic_science", "dept_firstyear", "dept_math", "dept_physics", "dept_chemistry"
             ):
                 is_match = True
         else:
-            # Engineering department allocations:
-            # 1. Allotment explicitly targeted to receiving department
             if target_dept == request.department_id or allot_dept == request.department_id:
                 is_match = True
-            # 2. Allotment belongs to a requested subject
             elif request.subject_ids and a.get("subject_id") in request.subject_ids:
                 is_match = True
 
@@ -252,50 +733,105 @@ async def generate_timetable(
             if a_id:
                 seen_allotment_ids.add(a_id)
 
-    # If department generation and no subject_ids specified, also inspect service subjects (Math, Humanities)
+    # Also include cross-department service subjects (Math, Humanities)
     if request.department_id and not request.subject_ids:
-        for a in all_allots:
-            a_sec = a.get("section", "").replace("Section", "").strip().upper()
-            if a_sec != clean_sec.upper():
-                continue
+        for a in section_allots:
             a_id = a.get("id")
             if a_id and a_id in seen_allotment_ids:
                 continue
+            sub_doc = subject_cache.get(a.get("subject_id"))
+            if sub_doc:
+                sub_owner_dept = sub_doc.get("department_id")
+                allotted_to = sub_doc.get("allotted_department_ids") or sub_doc.get("teaching_departments") or []
+                if (
+                    request.department_id in allotted_to
+                    or (sub_owner_dept in ("dept_math", "dept_humanities", "dept_basic_science") and a.get("department_id") == request.department_id)
+                ):
+                    allotments.append(a)
+                    if a_id:
+                        seen_allotment_ids.add(a_id)
 
-            sub_id = a.get("subject_id")
-            if sub_id:
-                sub_doc = await subject_repository.get_by_id(sub_id)
-                if sub_doc:
-                    sub_owner_dept = sub_doc.get("department_id")
-                    allotted_to = sub_doc.get("allotted_department_ids") or sub_doc.get("teaching_departments") or []
-                    if (
-                        request.department_id in allotted_to
-                        or (sub_owner_dept in ("dept_math", "dept_humanities", "dept_basic_science") and a.get("department_id") == request.department_id)
-                    ):
-                        allotments.append(a)
-                        if a_id:
-                            seen_allotment_ids.add(a_id)
+    # 2. Scope subjects strictly from deduplicated subject_cache + section cycle/stream metadata
+    matched_section_doc = next(
+        (
+            sec for sec in raw_sections
+            if str(sec.get("section") or sec.get("name") or "").strip().upper() == clean_sec.upper()
+            and (request.department_id is None or sec.get("department_id") == request.department_id)
+        ),
+        None,
+    )
+    try:
+        req_cycle = validate_cycle_value(getattr(request, "cycle", None), allow_both=False)
+        req_stream = validate_stream_value(getattr(request, "stream", None))
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_ENTITY, detail=str(exc)) from exc
 
-    # 2. Scope subjects strictly to those allocated or requested for this specific class
+    doc_cycle = (matched_section_doc or {}).get("cycle")
+    doc_stream = (matched_section_doc or {}).get("stream")
+    if doc_cycle and req_cycle and str(doc_cycle).strip().upper() != req_cycle:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Client-supplied cycle '{req_cycle}' conflicts with verified section cycle '{doc_cycle}'.",
+        )
+    if doc_stream and req_stream and str(doc_stream).strip().upper() != req_stream:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"Client-supplied stream '{req_stream}' conflicts with verified section stream '{doc_stream}'.",
+        )
+
+    effective_cycle = str(doc_cycle).strip().upper() if doc_cycle else req_cycle
+    effective_stream = str(doc_stream).strip().upper() if doc_stream else req_stream
+    unmapped_section_warning: Optional[str] = None
+    if request.semester in (1, 2) and (not effective_cycle or not effective_stream):
+        missing_parts = []
+        if not effective_cycle:
+            missing_parts.append("cycle")
+        if not effective_stream:
+            missing_parts.append("stream")
+        unmapped_section_warning = (
+            f"First-year section '{clean_sec}' (Sem {request.semester}, AY {request.academic_year}) "
+            f"is missing verified {', '.join(missing_parts)} mapping; unmapped metadata was not inferred."
+        )
+
     subject_models = []
     seen_sub_ids = set()
     if request.subject_ids:
-        for s_id in request.subject_ids:
-            if s_id not in seen_sub_ids:
-                s_data = await subject_repository.get_by_id(s_id)
-                if s_data:
-                    subject_models.append(Subject(**s_data) if isinstance(s_data, dict) else s_data)
-                    seen_sub_ids.add(s_id)
-    elif allotments:
-        allocated_sub_ids = [a["subject_id"] for a in allotments if a.get("subject_id")]
-        for s_id in allocated_sub_ids:
-            if s_id not in seen_sub_ids:
-                s_data = await subject_repository.get_by_id(s_id)
-                if s_data:
-                    subject_models.append(Subject(**s_data) if isinstance(s_data, dict) else s_data)
-                    seen_sub_ids.add(s_id)
+        ordered_sub_ids = request.subject_ids
+    elif request.department_id is not None and request.semester >= 3:
+        ordered_sub_ids = [
+            a["subject_id"] for a in allotments if a.get("subject_id")
+        ] + [
+            s["id"] for s in dept_curriculum_subs if s.get("id")
+        ]
+    else:
+        ordered_sub_ids = [
+            a["subject_id"] for a in allotments if a.get("subject_id")
+        ]
+    for s_id in ordered_sub_ids:
+        if s_id not in seen_sub_ids:
+            s_data = subject_cache.get(s_id)
+            if s_data:
+                subject_models.append(Subject(**s_data) if isinstance(s_data, dict) else s_data)
+                seen_sub_ids.add(s_id)
 
-    # If no subjects are allocated to this class, reject rather than importing all unallocated catalog subjects
+    if request.semester in (1, 2) and (not effective_cycle or not effective_stream):
+        ambiguity = detect_first_year_ambiguity([s.model_dump() for s in subject_models])
+        if matched_section_doc is not None or ambiguity["has_mixed_cycles"] or ambiguity["has_mixed_streams"]:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=unmapped_section_warning,
+            )
+
+    if subject_models and (effective_cycle or effective_stream):
+        filtered_info = filter_subjects_for_section_metadata(
+            [s.model_dump() for s in subject_models],
+            semester=request.semester,
+            cycle=effective_cycle,
+            stream=effective_stream,
+        )
+        allowed_ids = {s.get("id") for s in filtered_info["subjects"] if s.get("id")}
+        subject_models = [s for s in subject_models if s.id in allowed_ids]
+
     if not subject_models:
         dept_str = f" in department '{request.department_id}'" if request.department_id else ""
         raise HTTPException(
@@ -307,266 +843,421 @@ async def generate_timetable(
             ),
         )
 
-    # 3. Fetch active eligible rooms and labs from Firestore
-    raw_rooms = await room_repository.list_all(filters={"is_active": True, "is_available": True}, limit=300)
-    raw_labs = await lab_repository.list_all(filters={"is_active": True, "is_available": True}, limit=300)
-    from app.models.entities import Room, Lab, FacultySubjectPreference
+    # 3. Venues setup
     rooms_list = [Room(**r) for r in raw_rooms if r.get("room_type") != "LAB"] if raw_rooms else []
-    
-    # Merge laboratory inventory
     all_raw_labs = {l["id"]: l for l in raw_labs if l.get("is_active", True) and l.get("is_available", True)}
     for r in raw_rooms:
         if r.get("room_type") == "LAB" and r["id"] not in all_raw_labs:
             all_raw_labs[r["id"]] = r
     labs_list = [Lab(**l) for l in all_raw_labs.values()] if all_raw_labs else []
 
-    # 4. Fetch finalized preferences for soft constraint optimization with boundary normalization
-    raw_prefs = await subject_preference_repository.get_finalized_preferences_for_coordinator(
-        department_id=request.department_id,
-        academic_year=request.academic_year,
-        semester=request.semester,
-    )
+    # 4. Preferences + Phase 2 Scoped Concurrent Reads (Service Prefs, Same-Term Slots, Relevant Faculty)
     prefs: List[Any] = []
     seen_pref_ids = set()
-    if raw_prefs:
-        for p in raw_prefs:
-            p_id = p.get("id") if isinstance(p, dict) else getattr(p, "id", None)
-            if p_id:
-                seen_pref_ids.add(p_id)
-            if isinstance(p, dict):
-                try:
-                    prefs.append(FacultySubjectPreference(**p))
-                except Exception:
-                    prefs.append(p)
-            else:
-                prefs.append(p)
+    for p in (raw_prefs or []):
+        p_id = p.get("id") if isinstance(p, dict) else getattr(p, "id", None)
+        if p_id:
+            seen_pref_ids.add(p_id)
+        try:
+            prefs.append(FacultySubjectPreference(**p) if isinstance(p, dict) else p)
+        except Exception:
+            prefs.append(p)
 
-    # Also include finalized preferences for cross-department service subjects (e.g. Math, Humanities)
+    svc_depts = sorted({
+        s.department_id for s in subject_models
+        if request.department_id and s.department_id and s.department_id != request.department_id
+    })
+
+    # Scope institution timetable slot reads ONLY to timetables of matching ODD/EVEN term
+    same_term_tt_ids: List[str] = []
+    inst_tt_map = {tt["id"]: tt for tt in all_institution_tts if tt.get("id")}
+    for tt in all_institution_tts:
+        tt_id = tt.get("id")
+        if not tt_id or tt_id == target_tt_id:
+            continue
+        p_sem = tt.get("semester")
+        if p_sem is not None:
+            try:
+                if determine_semester_type(p_sem) != target_sem_type:
+                    continue
+            except ValueError:
+                pass
+        same_term_tt_ids.append(tt_id)
+
+    # Identify relevant faculty departments to avoid loading unrelated departments
+    fac_depts: Set[str] = set()
     if request.department_id:
-        svc_depts = {
-            s.department_id for s in subject_models
-            if s.department_id and s.department_id != request.department_id
-        }
-        for s_dept in svc_depts:
-            svc_prefs = await subject_preference_repository.get_finalized_preferences_for_coordinator(
-                department_id=s_dept,
-                academic_year=request.academic_year,
-                semester=request.semester,
-            )
-            for p in svc_prefs:
+        fac_depts.add(request.department_id)
+    for s in subject_models:
+        if s.department_id:
+            fac_depts.add(s.department_id)
+    if request.department_id is None or any(d in BASIC_SCIENCE_DEPT_IDS for d in fac_depts):
+        fac_depts.update({"dept_physics", "dept_chemistry", "dept_math", "dept_humanities", "dept_basic_science"})
+
+    from app.routers.allotments import _is_cross_dept_eligible_subject
+    has_cross_dept_subject = bool(
+        request.department_id
+        and any(_is_cross_dept_eligible_subject(s.model_dump()) for s in subject_models)
+    )
+
+    normalized_common_events = normalize_common_events_from_sources(raw_common_events, raw_inst_assignments)
+
+    # Concurrent Phase 2 versioned Redis + Firestore reads
+    p2_specs: List[Tuple[str, str, int, Callable[[], Any]]] = []
+    phase2_tags: List[Tuple[str, Any]] = []
+
+    for s_dept in svc_depts:
+        p2_specs.append((
+            cache_manager.key_sched(db_scope, "preferences", epochs["preferences"], f"gen:{s_dept}:{request.academic_year}:sem{request.semester}"),
+            f"svc_pref:{s_dept}",
+            settings.CACHE_TTL_PREFERENCES,
+            lambda sd=s_dept: subject_preference_repository.get_preferences_for_generation(
+                department_id=sd, academic_year=request.academic_year, semester=request.semester
+            ),
+        ))
+        phase2_tags.append(("svc_pref", s_dept))
+
+    unique_same_term_tt_ids = list(dict.fromkeys(same_term_tt_ids))
+    for chunk_start in range(0, len(unique_same_term_tt_ids), 30):
+        timetable_id_chunk = unique_same_term_tt_ids[chunk_start : chunk_start + 30]
+        chunk_hash = hashlib.sha256(
+            "\0".join(timetable_id_chunk).encode("utf-8")
+        ).hexdigest()[:20]
+        p2_specs.append((
+            cache_manager.key_sched(
+                db_scope, "timetables", epochs["timetables"], f"slots_batch:{chunk_hash}"
+            ),
+            f"tt_slots_batch:{chunk_hash}",
+            _SCHED_TT_EPOCH_TTL,
+            lambda ids=timetable_id_chunk: timetable_slot_repository.list_all_paginated(
+                in_filter=("timetable_id", ids)
+            ),
+        ))
+        phase2_tags.append((f"tt_slots_batch:{chunk_hash}", timetable_id_chunk))
+
+    phase2_results = await _cached_batch_fetch(p2_specs)
+
+    all_institution_slots: List[Dict[str, Any]] = []
+    raw_fac_by_id: Dict[str, Dict[str, Any]] = {}
+    for (tag, _), res in zip(phase2_tags, phase2_results):
+        if tag == "svc_pref":
+            for p in res or []:
                 p_id = p.get("id") if isinstance(p, dict) else getattr(p, "id", None)
                 if p_id and p_id in seen_pref_ids:
                     continue
                 if p_id:
                     seen_pref_ids.add(p_id)
-                if isinstance(p, dict):
-                    try:
-                        prefs.append(FacultySubjectPreference(**p))
-                    except Exception:
-                        prefs.append(p)
-                else:
+                try:
+                    prefs.append(FacultySubjectPreference(**p) if isinstance(p, dict) else p)
+                except Exception:
                     prefs.append(p)
+        elif tag.startswith("tt_slots_batch:"):
+            all_institution_slots.extend(res or [])
 
-    # 5. Fetch and resolve Dean-locked institutional allotments and slots
-    dept_tag = request.department_id.replace("dept_", "") if request.department_id else "firstyear"
-    clean_ay = request.academic_year.replace("-", "_")
-    target_tt_id = f"tt_{clean_ay}_{dept_tag}_sem{request.semester}_sec{clean_sec.lower()}"
-    target_sem_type = determine_semester_type(request.semester)
+    slots_by_id = {
+        slot["id"]: slot for slot in all_institution_slots if slot.get("id")
+    }
+    all_institution_slots = list(slots_by_id.values())
 
-    locked_allotments = await allotment_repository.list_all(
-        filters={"academic_year": request.academic_year, "is_locked": True}
-    )
-    locked_slots = []
-    for l_alt in locked_allotments:
-        alt_dept = l_alt.get("department_id")
-        alt_sem = l_alt.get("semester")
-        alt_sec = l_alt.get("section")
-
-        # Skip if explicitly designated for a different department, semester, or section
-        if alt_dept and request.department_id and alt_dept != request.department_id:
-            continue
-        if alt_sem is not None and alt_sem != request.semester:
-            continue
-        if alt_sec and alt_sec.replace("Section", "").strip().upper() != clean_sec.upper():
-            continue
-
-        l_day = l_alt.get("day") or l_alt.get("day_of_week")
-        l_period = l_alt.get("period") or l_alt.get("slot_number") or l_alt.get("startPeriod") or l_alt.get("start_period")
-
-        if not l_day or str(l_day).upper() not in [d.value for d in request.days]:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    f"Dean-locked allotment '{l_alt.get('id', 'unknown')}' "
-                    f"({l_alt.get('lock_reason') or l_alt.get('subject_name') or l_alt.get('subject_id') or 'Institutional Slot'}) "
-                    f"is incomplete or cannot be resolved: missing or invalid scheduled day '{l_day}'. "
-                    "Dean-locked institutional slots must specify an authoritative day."
-                ),
+    faculty_depts = sorted(fac_depts)
+    if faculty_depts:
+        faculty_keys = [
+            cache_manager.key_sched(
+                db_scope, "faculty", epochs["faculty"], f"dept:{department_id}"
             )
-        if l_period is None:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    f"Dean-locked allotment '{l_alt.get('id', 'unknown')}' "
-                    f"({l_alt.get('lock_reason') or l_alt.get('subject_name') or l_alt.get('subject_id') or 'Institutional Slot'}) "
-                    f"is incomplete or cannot be resolved: missing scheduled period. "
-                    "Dean-locked institutional slots must specify an authoritative period."
-                ),
-            )
-        try:
-            l_period_int = int(l_period)
-        except (TypeError, ValueError):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    f"Dean-locked allotment '{l_alt.get('id', 'unknown')}' "
-                    f"has invalid period value '{l_period}'. Must be an integer between 1 and {request.periods_per_day}."
-                ),
-            )
-        if l_period_int not in range(1, request.periods_per_day + 1):
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    f"Dean-locked allotment '{l_alt.get('id', 'unknown')}' "
-                    f"period {l_period_int} is out of valid range (1-{request.periods_per_day})."
-                ),
-            )
-        if l_period_int == request.lunch_period:
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=(
-                    f"Dean-locked allotment '{l_alt.get('id', 'unknown')}' "
-                    f"is scheduled at period {l_period_int}, which conflicts with institutional lunch break."
-                ),
-            )
-
-        locked_slots.append({
-            "name": l_alt.get("lock_reason") or l_alt.get("subject_name") or l_alt.get("subject_id") or "Dean Institutional Slot",
-            "subject_id": l_alt.get("subject_id") or l_alt.get("id"),
-            "subject_name": l_alt.get("subject_name") or l_alt.get("lock_reason") or "Institutional Activity",
-            "day": str(l_day).upper(),
-            "slot_number": l_period_int,
-            "period": l_period_int,
-            "startPeriod": l_period_int,
-            "faculty_id": l_alt.get("faculty_id"),
-            "assignedFaculty": l_alt.get("faculty_name") or l_alt.get("faculty_id") or "Institutional Faculty",
-            "room_id": l_alt.get("room_id") or l_alt.get("venue"),
-            "venue": l_alt.get("room_name") or l_alt.get("venue") or "Auditorium",
-            "is_locked": True,
-            "locked_by": l_alt.get("locked_by", "usr_dean"),
-            "lock_reason": l_alt.get("lock_reason", "Dean-Locked Institutional Assignment"),
-        })
-
-    # Also resolve and preserve pre-existing locked slots from timetable_slots for this class
-    existing_class_slots = await timetable_slot_repository.list_all(filters={"timetable_id": target_tt_id})
-    for s in existing_class_slots:
-        if s.get("is_locked"):
-            s_day = s.get("day")
-            s_p = s.get("slot_number") or s.get("period")
-            if not s_day or s_p is None:
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Existing Dean-locked slot '{s.get('id')}' is incomplete: missing day or period.",
+            for department_id in faculty_depts
+        ]
+        cached_faculty = await cache_manager.get_many(faculty_keys, use_redis=use_redis)
+        missing_dept_indices = [
+            index for index, key in enumerate(faculty_keys) if key not in cached_faculty
+        ]
+        cache_hits += len(faculty_depts) - len(missing_dept_indices)
+        cache_misses += len(missing_dept_indices)
+        if missing_dept_indices:
+            missing_departments = [faculty_depts[index] for index in missing_dept_indices]
+            fetched_groups = await _parallel_fetch([
+                lambda departments=missing_departments:
+                    faculty_repository.list_by_departments(departments)
+            ])
+            fetched_faculty = fetched_groups[0]
+            firestore_reads += 1
+            faculty_cache_values: Dict[str, Tuple[Any, int]] = {}
+            for index in missing_dept_indices:
+                department_id = faculty_depts[index]
+                department_faculty = [
+                    faculty for faculty in fetched_faculty
+                    if faculty.get("department_id") == department_id
+                ]
+                key = faculty_keys[index]
+                cached_faculty[key] = department_faculty
+                faculty_cache_values[key] = (
+                    department_faculty,
+                    settings.CACHE_TTL_FACULTY if department_faculty else min(settings.CACHE_TTL_FACULTY, _NEGATIVE_CACHE_TTL),
                 )
-            s_day_str = str(s_day.value if hasattr(s_day, "value") else s_day).upper()
-            try:
-                s_p_int = int(s_p)
-            except (TypeError, ValueError):
-                raise HTTPException(
-                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                    detail=f"Existing Dean-locked slot '{s.get('id')}' has invalid period value '{s_p}'.",
-                )
-            if not any(ls.get("day") == s_day_str and (ls.get("slot_number") or ls.get("period")) == s_p_int for ls in locked_slots):
-                locked_slots.append({
-                    "name": s.get("lock_reason") or s.get("subject_name") or s.get("subject_id") or "Preserved Locked Slot",
-                    "subject_id": s.get("subject_id"),
-                    "subject_name": s.get("subject_name") or "Institutional Activity",
-                    "day": s_day_str,
-                    "slot_number": s_p_int,
-                    "period": s_p_int,
-                    "startPeriod": s_p_int,
-                    "faculty_id": s.get("faculty_id"),
-                    "assignedFaculty": s.get("faculty_name") or s.get("faculty_id") or "Institutional Faculty",
-                    "room_id": s.get("room_id"),
-                    "venue": s.get("room_name") or s.get("room_id") or "Auditorium",
-                    "is_locked": True,
-                    "locked_by": s.get("locked_by", "usr_dean"),
-                    "lock_reason": s.get("lock_reason", "Preserved Dean-Locked Slot"),
-                })
+            if faculty_cache_values:
+                await cache_manager.set_many(faculty_cache_values, use_redis=use_redis)
+
+        for key in faculty_keys:
+            for faculty in cached_faculty.get(key) or []:
+                if faculty.get("id"):
+                    raw_fac_by_id[faculty["id"]] = faculty
+
+    if has_cross_dept_subject:
+        all_fac_key = cache_manager.key_sched(db_scope, "faculty", epochs["faculty"], "all:active")
+        cached_all_fac = await cache_manager.get(all_fac_key) if use_redis else None
+        if cached_all_fac is None:
+            cached_all_fac = await faculty_repository.list_all_paginated(filters={"is_active": True})
+            firestore_reads += 1
+            if use_redis:
+                await cache_manager.set(all_fac_key, cached_all_fac, ttl_seconds=settings.CACHE_TTL_FACULTY)
+        for faculty in cached_all_fac or []:
+            if faculty.get("id") and faculty["id"] not in raw_fac_by_id:
+                raw_fac_by_id[faculty["id"]] = faculty
+
+    # Ensure explicitly allotted / preferred / common-event faculty not in scoped depts are still fetched
+    explicit_fac_ids: Set[str] = set()
+    for a in allotments:
+        if a.get("faculty_id"):
+            explicit_fac_ids.add(a["faculty_id"])
+        for cf in a.get("co_faculty_ids") or []:
+            if cf:
+                explicit_fac_ids.add(cf)
+    for p in prefs:
+        pf = getattr(p, "faculty_id", None) or (p.get("faculty_id") if isinstance(p, dict) else None)
+        if pf:
+            explicit_fac_ids.add(pf)
+    for ev in normalized_common_events:
+        if ev.get("faculty_id"):
+            explicit_fac_ids.add(ev["faculty_id"])
+        for cf in ev.get("co_faculty_ids") or []:
+            if cf:
+                explicit_fac_ids.add(cf)
+
+    missing_fac_ids = sorted(fid for fid in explicit_fac_ids if fid and fid not in raw_fac_by_id)
+    if missing_fac_ids:
+        extra_fac_docs = await _cached_document_batch_fetch(
+            "faculty",
+            epochs["faculty"],
+            missing_fac_ids,
+            settings.CACHE_TTL_FACULTY,
+            faculty_repository,
+        )
+        for fdoc in extra_fac_docs:
+            if fdoc and fdoc.get("id"):
+                raw_fac_by_id[fdoc["id"]] = fdoc
+
+    t_retrieval_done = time.perf_counter()
+
+    locked_slots: List[Dict[str, Any]] = [
+        s
+        for s in all_institution_slots
+        if s.get("timetable_id") == target_tt_id and (s.get("is_locked") is True or s.get("is_fixed") is True)
+    ]
 
     # 6. Build Institution-wide Busy Masks across all departments and Basic Science
-    all_institution_tts = await timetable_repository.list_all(
-        filters={"academic_year": request.academic_year}, limit=500
-    )
-    inst_tt_map = {tt["id"]: tt for tt in all_institution_tts}
-    all_institution_slots = await timetable_slot_repository.list_all(limit=2000)
-
+    active_common_event_ids: Set[str] = {
+        str(ev.get("common_event_id") or ev.get("id") or "").strip().lower()
+        for ev in (normalized_common_events or [])
+        if (ev.get("common_event_id") or ev.get("id"))
+    }
     external_faculty_busy: Dict[Tuple[str, str, int], bool] = {}
     external_rooms_busy: Dict[Tuple[str, str, int], bool] = {}
     external_labs_busy: Dict[Tuple[str, str, int], bool] = {}
+    external_four_credit_faculty: Dict[str, Set[str]] = {}
+
+    def _norm_label(val: Any) -> str:
+        return " ".join(str(val or "").split()).lower()
+
+    fac_ids_by_norm_name: Dict[str, Set[str]] = {}
+    for fid, fdoc in raw_fac_by_id.items():
+        norm_fname = _norm_label(fdoc.get("name"))
+        if norm_fname and fid:
+            fac_ids_by_norm_name.setdefault(norm_fname, set()).add(fid)
+
+    needs_inst_faculty_lookup = any(
+        s.get("timetable_id") != target_tt_id
+        and not (
+            str(s.get("common_event_id") or "").strip().lower() in active_common_event_ids
+            and str(s.get("common_event_id") or "").strip()
+        )
+        and (
+            not isinstance(s.get("faculty_id"), str)
+            or s.get("faculty_id").strip() in ("", "fac_unassigned", "Unassigned")
+        )
+        and _norm_label(s.get("faculty_name")) not in ("", "unassigned", "faculty member", "assigned faculty", "institutional staff", "dr. sudarshan rao k (dean)")
+        for s in all_institution_slots
+    )
+    if needs_inst_faculty_lookup:
+        inst_faculty_docs = await faculty_repository.list_all_paginated()
+        for fdoc in inst_faculty_docs:
+            fid = fdoc.get("id")
+            norm_fname = _norm_label(fdoc.get("name"))
+            if norm_fname and fid:
+                fac_ids_by_norm_name.setdefault(norm_fname, set()).add(fid)
+
+    room_ids_by_norm_name: Dict[str, Set[str]] = {}
+    for r in rooms_list:
+        for r_label in (getattr(r, "name", None), getattr(r, "room_number", None)):
+            norm_r = _norm_label(r_label)
+            if norm_r and r.id:
+                room_ids_by_norm_name.setdefault(norm_r, set()).add(r.id)
+
+    lab_ids_by_norm_name: Dict[str, Set[str]] = {}
+    for lb in labs_list:
+        for l_label in (getattr(lb, "name", None), getattr(lb, "lab_code", None)):
+            norm_l = _norm_label(l_label)
+            if norm_l and lb.id:
+                lab_ids_by_norm_name.setdefault(norm_l, set()).add(lb.id)
+
+    unresolved_legacy_resources: List[Dict[str, Any]] = []
+    _ignored_fac_names = {"", "unassigned", "faculty member", "assigned faculty", "institutional staff"}
+    _non_teaching_dean_names = {"dr. sudarshan rao k (dean)"}
+    _ignored_room_names = {"", "lh-201", "lecture hall ab04", "room_default", "provisional"}
 
     for s in all_institution_slots:
         s_tt_id = s.get("timetable_id")
-        # Do not treat the timetable currently being generated as an existing reservation
         if s_tt_id == target_tt_id:
             continue
-
+        s_common_id = str(s.get("common_event_id") or "").strip().lower()
+        if s_common_id and s_common_id in active_common_event_ids:
+            # Shared multi-section common institutional event (e.g. NSS) must not self-block
+            # other participating sections during sequential generation.
+            continue
         parent_tt = inst_tt_map.get(s_tt_id)
-        if parent_tt:
-            parent_sem = parent_tt.get("semester")
-            if parent_sem is not None:
-                try:
-                    if determine_semester_type(parent_sem) != target_sem_type:
-                        continue
-                except ValueError:
-                    pass
+        if parent_tt and parent_tt.get("semester") is not None:
+            try:
+                if determine_semester_type(parent_tt["semester"]) != target_sem_type:
+                    continue
+            except ValueError:
+                pass
+        elif not parent_tt and same_term_tt_ids:
+            # Skip orphan slots not belonging to current academic year's same-term timetables
+            continue
 
         s_day_val = s.get("day")
-        s_day = str(s_day_val.value if hasattr(s_day_val, "value") else s_day_val).upper()
-        s_p = s.get("period") or s.get("slot_number", 1)
-        s_dur = int(s.get("duration") or s.get("duration_slots") or 1)
-        s_fac = s.get("faculty_id")
-        s_room = s.get("room_id")
-        s_lab = s.get("lab_id")
+        s_day = str(s_day_val.value if hasattr(s_day_val, "value") else s_day_val or "").strip().upper()
+        s_p = int(s.get("period") or s.get("slot_number") or 1)
+        s_dur = max(1, int(s.get("duration") or s.get("duration_slots") or 1))
+        raw_s_fac = s.get("faculty_id")
+        s_fac = raw_s_fac.strip() if isinstance(raw_s_fac, str) and raw_s_fac.strip() not in ("", "fac_unassigned", "Unassigned") else None
+        s_co_facs = [
+            str(cf).strip() for cf in (s.get("co_faculty_ids") or [])
+            if cf and str(cf).strip() not in ("", "fac_unassigned", "Unassigned")
+        ]
+        if not s_fac and s.get("faculty_name"):
+            norm_fname = _norm_label(s.get("faculty_name"))
+            if norm_fname in _non_teaching_dean_names:
+                # Confirmed non-teaching Dean display name: leave s_fac=None without resolving to Mechanical faculty or failing HTTP 422.
+                s_fac = None
+            elif norm_fname not in _ignored_fac_names:
+                fac_matches = fac_ids_by_norm_name.get(norm_fname, set())
+                if len(fac_matches) == 1:
+                    s_fac = next(iter(fac_matches))
+                else:
+                    unresolved_legacy_resources.append({
+                        "timetable_id": s_tt_id,
+                        "slot_id": s.get("id"),
+                        "day": s_day,
+                        "period": s_p,
+                        "resource_type": "FACULTY",
+                        "raw_value": s.get("faculty_name"),
+                        "reason": "ambiguous_name" if len(fac_matches) > 1 else "unresolved_name",
+                    })
+
+        raw_s_room = str(s.get("room_id") or "").strip()
+        s_room = raw_s_room if raw_s_room and raw_s_room != "room_default" else None
+        raw_s_lab = str(s.get("lab_id") or "").strip()
+        s_lab = raw_s_lab or None
+        if not s_room and not s_lab and s.get("room_name"):
+            norm_rname = _norm_label(s.get("room_name"))
+            if norm_rname not in _ignored_room_names:
+                lab_matches = lab_ids_by_norm_name.get(norm_rname, set())
+                room_matches = room_ids_by_norm_name.get(norm_rname, set())
+                if bool(s.get("is_lab") or s.get("is_practical")):
+                    if len(lab_matches) == 1:
+                        s_lab = next(iter(lab_matches))
+                    elif len(lab_matches) > 1:
+                        unresolved_legacy_resources.append({
+                            "timetable_id": s_tt_id,
+                            "slot_id": s.get("id"),
+                            "day": s_day,
+                            "period": s_p,
+                            "resource_type": "LAB",
+                            "raw_value": s.get("room_name"),
+                            "reason": "ambiguous_name",
+                        })
+                    elif len(room_matches) == 1:
+                        s_room = next(iter(room_matches))
+                    else:
+                        unresolved_legacy_resources.append({
+                            "timetable_id": s_tt_id,
+                            "slot_id": s.get("id"),
+                            "day": s_day,
+                            "period": s_p,
+                            "resource_type": "LAB",
+                            "raw_value": s.get("room_name"),
+                            "reason": "ambiguous_name" if len(room_matches) > 1 else "unresolved_name",
+                        })
+                else:
+                    if len(room_matches) == 1 and not lab_matches:
+                        s_room = next(iter(room_matches))
+                    elif len(lab_matches) == 1 and not room_matches:
+                        s_lab = next(iter(lab_matches))
+                    else:
+                        unresolved_legacy_resources.append({
+                            "timetable_id": s_tt_id,
+                            "slot_id": s.get("id"),
+                            "day": s_day,
+                            "period": s_p,
+                            "resource_type": "ROOM_OR_LAB",
+                            "raw_value": s.get("room_name"),
+                            "reason": "ambiguous_name" if (len(room_matches) + len(lab_matches)) > 1 else "unresolved_name",
+                        })
+        s_sub_id = s.get("subject_id")
+
+        if s_sub_id and not s.get("is_lab"):
+            ext_sub_doc = subject_cache.get(s_sub_id)
+            if ext_sub_doc and int(ext_sub_doc.get("credits") or 0) >= 4 and not ext_sub_doc.get("is_lab"):
+                for f_ref in ([s_fac] if s_fac else []) + [cf for cf in s_co_facs if cf]:
+                    external_four_credit_faculty.setdefault(f_ref, set()).add(s_sub_id)
 
         if s_day and s_p:
             for step in range(s_dur):
                 occupied_p = int(s_p) + step
+                session_type_upper = str(s.get("session_type") or "").strip().upper()
+                is_non_theory_ext = bool(
+                    s.get("is_tutorial")
+                    or s.get("is_common_event")
+                    or session_type_upper in ("TUTORIAL", "NSS", "PLACEMENT", "INSTITUTIONAL")
+                )
+                busy_tag: Any = (
+                    "LAB"
+                    if bool(s.get("is_lab") or s.get("lab_id"))
+                    else ("NON_THEORY" if is_non_theory_ext else True)
+                )
                 if s_fac:
-                    external_faculty_busy[(s_fac, s_day, occupied_p)] = True
+                    external_faculty_busy[(s_fac, s_day, occupied_p)] = busy_tag
+                for cf in s_co_facs:
+                    if cf:
+                        external_faculty_busy[(cf, s_day, occupied_p)] = busy_tag
                 if s_room:
                     external_rooms_busy[(s_room, s_day, occupied_p)] = True
                 if s_lab:
                     external_labs_busy[(s_lab, s_day, occupied_p)] = True
 
-    # Also include external Dean-locked allotments from other departments in busy masks
-    for l_alt in locked_allotments:
-        alt_dept = l_alt.get("department_id")
-        alt_sec = l_alt.get("section")
-        if (alt_dept and alt_dept != request.department_id) or (alt_sec and alt_sec.replace("Section", "").strip().upper() != clean_sec.upper()):
-            l_day = str(l_alt.get("day") or l_alt.get("day_of_week") or "").upper()
-            l_p = l_alt.get("period") or l_alt.get("slot_number") or l_alt.get("startPeriod")
-            l_fac = l_alt.get("faculty_id")
-            l_room = l_alt.get("room_id") or l_alt.get("venue")
-            if l_day and l_p:
-                try:
-                    lp_int = int(l_p)
-                    if l_fac:
-                        external_faculty_busy[(l_fac, l_day, lp_int)] = True
-                    if l_room:
-                        external_rooms_busy[(l_room, l_day, lp_int)] = True
-                except (TypeError, ValueError):
-                    pass
+    if unresolved_legacy_resources:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "message": (
+                    f"Cannot guarantee clash-free generation: {len(unresolved_legacy_resources)} external slot(s) "
+                    "have unresolved or ambiguous legacy faculty, classroom, or laboratory identities."
+                ),
+                "unresolved_legacy_resources": unresolved_legacy_resources,
+            },
+        )
 
     # 7. Conflict-aware fixed classroom selection
-    fixed_clr = await fixed_classroom_repository.get_or_create_fixed_classroom(
-        department_id=request.department_id,
-        academic_year=request.academic_year,
-        semester=request.semester,
-        section=clean_sec,
-    )
-
-    # Gather candidate active eligible classrooms (excluding labs)
     eligible_db_rooms = [
         r for r in rooms_list
         if r.room_type != "LAB"
@@ -582,10 +1273,6 @@ async def generate_timetable(
         )
     ]
 
-    # Inspect other fixed classrooms to avoid duplicate room assignments across sections/semesters
-    existing_fixed = await fixed_classroom_repository.list_all(
-        filters={"academic_year": request.academic_year}
-    )
     assigned_fixed_room_ids = set()
     for fc in existing_fixed:
         fc_room_id = fc.get("classroom_id")
@@ -602,18 +1289,17 @@ async def generate_timetable(
     selected_db_room = None
     min_student_cap = request.student_count or 60
 
-    # If already confirmed (non-provisional), verify it exists and is conflict-free
     if not fixed_clr.get("is_provisional", True) and fixed_clr.get("classroom_id"):
         confirmed = next((r for r in rooms_list if r.id == fixed_clr["classroom_id"]), None)
         if confirmed and confirmed.is_active and confirmed.is_available:
-            conf_clash = sum(1 for (rid, d, p) in external_rooms_busy.keys() if rid == confirmed.id)
+            conf_clash = sum(1 for (rid, _, _) in external_rooms_busy.keys() if rid == confirmed.id)
             if conf_clash == 0:
                 selected_db_room = confirmed
 
     if not selected_db_room and eligible_db_rooms:
         scored = []
         for r in eligible_db_rooms:
-            occupancy = sum(1 for (rid, d, p) in external_rooms_busy.keys() if rid == r.id)
+            occupancy = sum(1 for (rid, _, _) in external_rooms_busy.keys() if rid == r.id)
             is_fixed_elsewhere = 1 if r.id in assigned_fixed_room_ids else 0
             if request.department_id and r.department_id == request.department_id:
                 ownership_tier = 0
@@ -642,33 +1328,24 @@ async def generate_timetable(
 
     if selected_db_room:
         fixed_room = selected_db_room
+    elif not eligible_db_rooms and fixed_clr.get("is_provisional", True):
+        fixed_room = Room(
+            id=fixed_clr["classroom_id"],
+            name=fixed_clr["classroom_name"],
+            room_number=fixed_clr.get("classroom_name"),
+            capacity=fixed_clr.get("capacity", 60),
+            building_or_block="Main Academic Block",
+            is_available=True,
+            availability_status="AVAILABLE",
+        )
     else:
-        # Preserve provisional fixed-classroom behavior only if no permanent rooms exist in system
-        if not eligible_db_rooms and fixed_clr.get("is_provisional", True):
-            fixed_room = Room(
-                id=fixed_clr["classroom_id"],
-                name=fixed_clr["classroom_name"],
-                room_number=fixed_clr.get("classroom_name"),
-                capacity=fixed_clr.get("capacity", 60),
-                building_or_block="Main Academic Block",
-                is_available=True,
-                availability_status="AVAILABLE",
-            )
-        else:
-            dept_label = request.department_id or "First Year"
-            raise HTTPException(
-                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
-                detail=f"No active, available classroom found for {dept_label} Sem {request.semester} Section {clean_sec}.",
-            )
+        dept_label = request.department_id or "First Year"
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=f"No active, available classroom found for {dept_label} Sem {request.semester} Section {clean_sec}.",
+        )
 
-    # 7. Fetch active soft constraints, institutional duties, and faculty profiles
-    active_constraints = await soft_constraint_repository.get_active_constraints(department_id=request.department_id)
-    duties = await institutional_duty_repository.list_all(
-        filters={"academic_year": request.academic_year, "is_active": True}, limit=100
-    )
-    from app.models.entities import FacultyProfile
-    raw_fac_list = await faculty_repository.list_all(limit=250)
-    fac_profiles_map = {f["id"]: FacultyProfile(**f) for f in raw_fac_list}
+    fac_profiles_map = {fid: FacultyProfile(**f) for fid, f in raw_fac_by_id.items()}
     if request.department_id is None and not fac_profiles_map:
         prov_fac_id = "fac_firstyear_provisional"
         fac_profiles_map[prov_fac_id] = FacultyProfile(
@@ -679,8 +1356,18 @@ async def generate_timetable(
             max_weekly_hours=16,
         )
 
-    # 8. Run Centralized Google OR-Tools CP-SAT Solver with Institution-wide Busy Masks
-    response = timetable_solver.solve(
+    frozen_prefs_dicts, pref_snapshot_meta = build_generation_preference_snapshot(
+        prefs,
+        academic_year=request.academic_year,
+        semester=request.semester,
+        department_id=request.department_id or "",
+        faculty_ids_in_scope=list(fac_profiles_map.keys()),
+    )
+
+    # 8. Run Centralized Google OR-Tools CP-SAT Solver off the asyncio event loop
+    t_solve_start = time.perf_counter()
+    response = await asyncio.to_thread(
+        timetable_solver.solve,
         request=request,
         subjects=subject_models,
         allotments=allotments,
@@ -691,22 +1378,59 @@ async def generate_timetable(
         external_faculty_busy=external_faculty_busy,
         external_rooms_busy=external_rooms_busy,
         external_labs_busy=external_labs_busy,
-        faculty_preferences=prefs,
+        faculty_preferences=frozen_prefs_dicts,
         fixed_classroom=fixed_room,
         soft_constraints=active_constraints,
         institutional_duties=duties,
+        common_events=normalized_common_events,
+        external_four_credit_faculty=external_four_credit_faculty,
     )
+    t_solve_end = time.perf_counter()
 
-    # 9. Persist timetable container and slots as DRAFT if solve succeeded
-    if response.status in ("OPTIMAL", "FEASIBLE"):
+    if response.diagnostics is None:
+        response.diagnostics = {}
+    response.diagnostics["dry_run"] = request.dry_run
+    response.diagnostics["preference_snapshot"] = pref_snapshot_meta
+    if unmapped_section_warning:
+        response.diagnostics["unmapped_section_warning"] = unmapped_section_warning
+    perf_stats: Dict[str, Any] = {
+        "retrieval_ms": round((t_retrieval_done - t_req_start) * 1000.0, 2),
+        "preprocessing_ms": round((t_solve_start - t_retrieval_done) * 1000.0, 2),
+        "solver_total_ms": round((t_solve_end - t_solve_start) * 1000.0, 2),
+        "persistence_ms": 0.0,
+        "workload_recalc_ms": 0.0,
+        "total_generation_ms": round((t_solve_end - t_req_start) * 1000.0, 2) if request.dry_run else None,
+        "cache_hits": cache_hits,
+        "cache_misses": cache_misses,
+        "cache_hit_ratio_percent": round((cache_hits / max(1, cache_hits + cache_misses)) * 100.0, 2),
+        "firestore_reads": firestore_reads,
+        "redis_active": bool(use_redis and cache_manager.is_redis_active),
+    }
+    response.diagnostics["performance"] = perf_stats
+
+    # Strictly honor dry_run=True: ZERO Firestore writes, ZERO cache invalidations, ZERO broadcasts
+    if request.dry_run:
+        return response
+
+    # 9. Batched Persistence as DRAFT if solve succeeded
+    if (
+        response.status in ("OPTIMAL", "FEASIBLE")
+        and response.diagnostics.get("is_valid", False)
+        and response.scheduled_session_count > 0
+    ):
         tt_id = response.timetable_id
-
-        # Delete prior non-locked slots for this class timetable to prevent duplicate slots during regeneration
-        # Preserve all existing locked slots
-        old_slots = await timetable_slot_repository.list_all(filters={"timetable_id": tt_id})
-        for os in old_slots:
-            if os.get("id") and not os.get("is_locked"):
-                await timetable_slot_repository.delete(os["id"])
+        existing_tt = inst_tt_map.get(tt_id) or await timetable_repository.get_by_id(tt_id)
+        if not response.is_complete and existing_tt:
+            response.diagnostics["persistence_skipped"] = (
+                "Existing timetable placements were preserved; incremental partial retry "
+                "is not enabled."
+            )
+            response.generation_diagnostics["persistence_skipped"] = True
+            response.validation_messages.append(
+                "Partial result was returned without persistence because an existing timetable "
+                "was preserved."
+            )
+            return response
 
         tt_data = {
             "id": tt_id,
@@ -716,41 +1440,95 @@ async def generate_timetable(
             "semester": request.semester,
             "section": clean_sec,
             "status": TimetableStatus.DRAFT.value,
-            "generation_status": "GENERATED",
+            "generation_status": "GENERATED" if response.is_complete else "PARTIAL",
             "fixed_classroom_id": fixed_clr["classroom_id"],
             "solver_diagnostics": response.diagnostics,
+            "generation_diagnostics": response.generation_diagnostics,
+            "is_complete": response.is_complete,
+            "required_session_count": response.required_session_count,
+            "scheduled_session_count": response.scheduled_session_count,
+            "unscheduled_session_count": response.unscheduled_session_count,
+            "required_hours": response.required_hours,
+            "scheduled_hours": response.scheduled_hours,
+            "unscheduled_sessions": response.unscheduled_sessions,
+            "unscheduled_reasons": response.unscheduled_reasons,
+            "solver_status": response.solver_status,
+            "preference_snapshot": pref_snapshot_meta,
         }
-        existing_tt = await timetable_repository.get_by_id(tt_id)
-        if existing_tt:
-            await timetable_repository.update(tt_id, tt_data)
-        else:
-            await timetable_repository.create(doc_id=tt_id, data=tt_data)
-        # Save slots (insert or update locked slots, insert new generated slots)
+        slot_payloads = []
+        for slot in response.slots:
+            slot_payload = dict(slot)
+            slot_payload.setdefault("is_locked", False)
+            slot_payloads.append(slot_payload)
+        tt_data["schedule_state_fingerprint"] = schedule_state_fingerprint(slot_payloads)
+        t_persist_start = time.perf_counter()
+        try:
+            await timetable_repository.save_generated_schedule(
+                tt_data,
+                slot_payloads,
+                is_complete=response.is_complete,
+            )
+        except (asyncio.TimeoutError, TimeoutError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                detail=(
+                    f"Timed out waiting for Firestore to save timetable '{tt_id}'. "
+                    "The final persistence outcome is unknown and the save may still complete on the server; "
+                    "please refresh and check the existing timetable before retrying generation."
+                ),
+            ) from exc
+        except (ConcurrencyConflictError, DuplicateEntityError, RelationshipValidationError) as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=f"Generated timetable was not persisted because the schedule changed concurrently or is protected: {exc}",
+            ) from exc
+        persistence_ms = round((time.perf_counter() - t_persist_start) * 1000.0, 2)
+        perf_stats["persistence_ms"] = persistence_ms
+        logger.info("Timetable persistence finished: timetable_id=%s persistence_ms=%.2f", tt_id, persistence_ms)
+
         assigned_faculty_set = set()
         for s in response.slots:
-            slot_id = s.get("id")
-            if slot_id:
-                existing_slot = await timetable_slot_repository.get_by_id(slot_id)
-                if existing_slot:
-                    await timetable_slot_repository.update(slot_id, s)
-                else:
-                    await timetable_slot_repository.create(doc_id=slot_id, data=s)
             if s.get("faculty_id"):
                 assigned_faculty_set.add(s["faculty_id"])
+            for cf in s.get("co_faculty_ids") or []:
+                if cf:
+                    assigned_faculty_set.add(cf)
 
-        # Update workload records for all participating faculty
-        for f_id in assigned_faculty_set:
-            if f_id.startswith("fac_firstyear_provisional"):
-                continue
+        valid_wl_facs = sorted(fid for fid in assigned_faculty_set if not fid.startswith("fac_firstyear_provisional"))
+        t_wl_start = time.perf_counter()
+        if valid_wl_facs:
+            sem_tt_ids = {
+                t["id"] for t in all_institution_tts
+                if t.get("id") and t.get("id") != tt_id and t.get("semester") == request.semester
+            }
+            sem_slots = [s for s in all_institution_slots if s.get("timetable_id") in sem_tt_ids]
+            sem_slots.extend(response.slots)
             try:
-                await workload_service.recalculate_and_persist_faculty_workload(
-                    faculty_id=f_id,
+                await workload_service.recalculate_and_persist_batch_from_context(
+                    faculty_ids=valid_wl_facs,
                     academic_year=request.academic_year,
                     semester=request.semester,
-                    department_id=request.department_id,
+                    faculty_profiles=raw_fac_by_id,
+                    semester_slots=sem_slots,
+                    semester_allotments=all_allots,
+                    active_duties=duties,
+                    default_department_id=request.department_id,
                 )
-            except Exception as e:
-                logger.warning("Failed to recalculate workload for %s: %s", f_id, e)
+            except (asyncio.TimeoutError, TimeoutError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                    detail=(
+                        f"Timetable '{tt_id}' was saved, but workload recalculation timed out waiting for Firestore. "
+                        "The final workload update outcome is unknown; please refresh and check before retrying."
+                    ),
+                ) from exc
+        workload_recalc_ms = round((time.perf_counter() - t_wl_start) * 1000.0, 2)
+        perf_stats["workload_recalc_ms"] = workload_recalc_ms
+        perf_stats["total_generation_ms"] = round((time.perf_counter() - t_req_start) * 1000.0, 2)
+        logger.info(
+            "Generation completed: timetable_id=%s workload_recalc_ms=%.2f total_generation_ms=%.2f",
+            tt_id, workload_recalc_ms, perf_stats["total_generation_ms"],
+        )
 
         await cache_manager.invalidate_timetable(tt_id, request.department_id)
         realtime_broadcaster.broadcast(
@@ -769,7 +1547,11 @@ async def validate_timetable(
 ):
     """Runs complete constraint and clash validation on an existing timetable schedule."""
     tt = await timetable_repository.get_or_raise(timetable_id)
-    check_department_access(auth_ctx, tt.get("department_id"))
+    check_department_access(
+        auth_ctx,
+        tt.get("department_id"),
+        allow_basic_science_first_year=_is_first_year_tt(tt),
+    )
 
     # Fetch slots for this timetable
     slots_data = await timetable_slot_repository.list_all(filters={"timetable_id": timetable_id})
@@ -811,14 +1593,33 @@ async def get_faculty_master_timetable(
     sections, and semesters (e.g. Basic Science faculty teaching across Engineering sections).
     Non-coordinators only receive slots belonging to PUBLISHED timetables.
     """
-    slots = await timetable_slot_repository.list_all(filters={"faculty_id": faculty_id})
-    if not auth_ctx.is_coordinator:
-        published_tts = await timetable_repository.list_all(
-            filters={"status": TimetableStatus.PUBLISHED.value}, limit=500
-        )
-        published_ids = {t["id"] for t in published_tts if t.get("id")}
-        return [s for s in slots if s.get("timetable_id") in published_ids]
-    return slots
+    if auth_ctx.is_coordinator:
+        scope_role = f"{auth_ctx.role.value}:{auth_ctx.department_id or 'all'}"
+    else:
+        scope_role = "public"
+    cache_key = cache_manager.key_faculty_timetables(faculty_id, scope_role=scope_role)
+    ttl = settings.CACHE_TTL_TIMETABLE_DRAFT if auth_ctx.is_coordinator else settings.CACHE_TTL_TIMETABLE_FINAL
+
+    async def _fetch():
+        slots = await timetable_slot_repository.list_all(filters={"faculty_id": faculty_id})
+        if not auth_ctx.is_coordinator:
+            published_tts = await timetable_repository.list_all(
+                filters={"status": TimetableStatus.PUBLISHED.value}, limit=500
+            )
+            published_ids = {t["id"] for t in published_tts if t.get("id")}
+            return [s for s in slots if s.get("timetable_id") in published_ids]
+        if not auth_ctx.is_admin and slots:
+            tt_ids = sorted({s.get("timetable_id") for s in slots if s.get("timetable_id")})
+            parent_map = {}
+            for tid in tt_ids:
+                parent_map[tid] = await timetable_repository.get_by_id(tid)
+            return [
+                s for s in slots
+                if _is_tt_authorized_for_draft_read(auth_ctx, parent_map.get(s.get("timetable_id")))
+            ]
+        return slots
+
+    return await cache_manager.get_or_set(cache_key, _fetch, ttl_seconds=ttl)
 
 
 @router.get("/department/{department_id}", response_model=List[Timetable])
@@ -835,7 +1636,19 @@ async def get_department_timetables(
         check_department_access(auth_ctx, department_id)
     if academic_year:
         filters["academic_year"] = academic_year
-    return await timetable_repository.list_all(filters=filters)
+
+    scope_role = auth_ctx.role.value if auth_ctx.is_coordinator else "public"
+    cache_key = cache_manager.key_department_timetables(
+        department_id=department_id,
+        academic_year=academic_year,
+        scope_role=scope_role,
+    )
+    ttl = settings.CACHE_TTL_TIMETABLE_DRAFT if auth_ctx.is_coordinator else settings.CACHE_TTL_TIMETABLE_FINAL
+    return await cache_manager.get_or_set(
+        cache_key,
+        lambda: timetable_repository.list_all(filters=filters),
+        ttl_seconds=ttl,
+    )
 
 
 @router.get("", response_model=List[Timetable], include_in_schema=False)
@@ -851,17 +1664,21 @@ async def list_timetables(
     offset: int = Query(default=0, ge=0),
     auth_ctx: AuthContext = Depends(get_optional_user_context),
 ):
-    """Lists timetable schedules with role-based draft filtering."""
+    """Lists timetable schedules with role-based draft filtering and scoped caching."""
     filters = {}
     if not auth_ctx.is_coordinator:
         filters["status"] = TimetableStatus.PUBLISHED.value
     elif status_filter:
         filters["status"] = status_filter.value
 
+    bs_unscoped = False
     if auth_ctx.is_coordinator and not auth_ctx.is_admin:
-        target_dept = department_id or auth_ctx.department_id
-        check_department_access(auth_ctx, target_dept)
-        filters["department_id"] = auth_ctx.department_id
+        if auth_ctx.is_basic_science_coordinator and department_id is None:
+            bs_unscoped = True
+        else:
+            target_dept = department_id if department_id is not None else auth_ctx.department_id
+            check_department_access(auth_ctx, target_dept)
+            filters["department_id"] = department_id if (auth_ctx.is_basic_science_coordinator and department_id) else auth_ctx.department_id
     elif department_id:
         filters["department_id"] = department_id
 
@@ -874,7 +1691,27 @@ async def list_timetables(
     if section:
         filters["section"] = section
 
-    return await timetable_repository.list_all(filters=filters, limit=limit, offset=offset)
+    if offset == 0 and semester_type is None and not bs_unscoped:
+        scope_role = auth_ctx.role.value if auth_ctx.is_coordinator else "public"
+        cache_key = cache_manager.key_timetables_list(
+            scope_role=scope_role,
+            department_id=filters.get("department_id"),
+            academic_year=academic_year,
+            semester=semester,
+            section=section,
+            status_filter=filters.get("status"),
+        )
+        ttl = settings.CACHE_TTL_TIMETABLE_DRAFT if auth_ctx.is_coordinator else settings.CACHE_TTL_TIMETABLE_FINAL
+        return await cache_manager.get_or_set(
+            cache_key,
+            lambda: timetable_repository.list_all(filters=filters, limit=limit, offset=offset),
+            ttl_seconds=ttl,
+        )
+
+    rows = await timetable_repository.list_all(filters=filters, limit=limit, offset=offset)
+    if bs_unscoped:
+        rows = [t for t in rows if _is_tt_authorized_for_draft_read(auth_ctx, t)]
+    return rows
 
 
 @router.get("/{timetable_id}", response_model=Timetable)
@@ -882,16 +1719,354 @@ async def get_timetable(
     timetable_id: str,
     auth_ctx: AuthContext = Depends(get_optional_user_context),
 ):
-    """Fetches a timetable by ID."""
-    tt = await timetable_repository.get_or_raise(timetable_id)
+    """Fetches a timetable by ID with RBAC enforcement and Cache-Aside."""
+    scope_role = auth_ctx.role.value if auth_ctx.is_coordinator else "public"
+    cache_key = cache_manager.key_timetable_item(timetable_id, scope_role=scope_role)
+    ttl = settings.CACHE_TTL_TIMETABLE_DRAFT if auth_ctx.is_coordinator else settings.CACHE_TTL_TIMETABLE_FINAL
+
+    tt = await cache_manager.get(cache_key)
+    if tt is None:
+        tt = await timetable_repository.get_or_raise(timetable_id)
+        if not auth_ctx.is_coordinator and tt.get("status") != TimetableStatus.PUBLISHED.value:
+            raise HTTPException(
+                status_code=status.HTTP_404_NOT_FOUND,
+                detail=f"Timetable '{timetable_id}' was not found or is currently in draft.",
+            )
+        if auth_ctx.is_coordinator and tt.get("status") != TimetableStatus.PUBLISHED.value:
+            check_department_access(
+                auth_ctx,
+                tt.get("department_id"),
+                allow_basic_science_first_year=_is_first_year_tt(tt),
+            )
+        await cache_manager.set(cache_key, tt, ttl_seconds=ttl)
+        return tt
+
     if not auth_ctx.is_coordinator and tt.get("status") != TimetableStatus.PUBLISHED.value:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail=f"Timetable '{timetable_id}' was not found or is currently in draft.",
         )
-    if auth_ctx.is_coordinator:
-        check_department_access(auth_ctx, tt.get("department_id"))
+    if auth_ctx.is_coordinator and tt.get("status") != TimetableStatus.PUBLISHED.value:
+        check_department_access(
+            auth_ctx,
+            tt.get("department_id"),
+            allow_basic_science_first_year=_is_first_year_tt(tt),
+        )
     return tt
+
+
+async def _assert_timetable_ready_for_lifecycle(timetable: Dict[str, Any]) -> None:
+    """Require persisted completeness evidence and fresh hard-constraint validation."""
+    timetable_id = str(timetable["id"])
+    if timetable.get("is_complete") is not True:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "Timetable cannot be finalized or published because verified completeness "
+                "metadata is missing or marks it incomplete."
+            ),
+        )
+
+    required_sessions = timetable.get("required_session_count")
+    scheduled_sessions = timetable.get("scheduled_session_count")
+    unscheduled_sessions = timetable.get("unscheduled_session_count")
+    required_hours = timetable.get("required_hours")
+    scheduled_hours = timetable.get("scheduled_hours")
+    if (
+        not all(isinstance(value, int) for value in (
+            required_sessions, scheduled_sessions, unscheduled_sessions,
+            required_hours, scheduled_hours,
+        ))
+        or required_sessions != scheduled_sessions
+        or unscheduled_sessions != 0
+        or required_hours != scheduled_hours
+        or timetable.get("unscheduled_sessions")
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Timetable completeness metadata does not prove full session and hour coverage.",
+        )
+
+    raw_timetables = await timetable_repository.list_all_paginated()
+    timetable_by_id = {str(item["id"]): item for item in raw_timetables if item.get("id")}
+    current_scope = timetable_by_id.get(timetable_id, timetable)
+    all_slots = await timetable_slot_repository.list_all_paginated(
+        filters={"timetable_id": timetable_id}
+    )
+    saved_fingerprint = timetable.get("schedule_state_fingerprint")
+    if (
+        not saved_fingerprint
+        or saved_fingerprint != schedule_state_fingerprint(all_slots)
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail=(
+                "Persisted placements differ from the schedule that was checked for completeness. "
+                "Regenerate and revalidate this timetable before finalization."
+            ),
+        )
+    all_slot_data = await timetable_slot_repository.list_all_paginated()
+    schedulable_slots = [
+        slot for slot in all_slots
+        if not slot.get("is_locked") and slot.get("scheduling_unit_id")
+    ]
+    unit_slot_map: Dict[str, List[Dict[str, Any]]] = {}
+    for slot in schedulable_slots:
+        unit_slot_map.setdefault(str(slot["scheduling_unit_id"]), []).append(slot)
+
+    if (
+        len(unit_slot_map) != scheduled_sessions
+        or len(schedulable_slots) != scheduled_hours
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="Persisted slots no longer match the verified session and hour coverage.",
+        )
+
+    for unit_id, unit_slots in unit_slot_map.items():
+        duration = int(unit_slots[0].get("session_duration_slots") or 1)
+        periods = sorted(
+            int(slot.get("slot_number") or slot.get("period") or 0)
+            for slot in unit_slots
+        )
+        if (
+            len(unit_slots) != duration
+            or len({str(slot.get("day", "")).upper() for slot in unit_slots}) != 1
+            or periods != list(range(periods[0], periods[0] + duration))
+        ):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Scheduled unit '{unit_id}' is incomplete or non-contiguous.",
+            )
+        for slot in unit_slots:
+            required_team = int(slot.get("required_faculty_count") or 0)
+            team = {
+                faculty_id
+                for faculty_id in [slot.get("faculty_id"), *(slot.get("co_faculty_ids") or [])]
+                if faculty_id
+            }
+            if required_team and len(team) != required_team:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Scheduled unit '{unit_id}' lacks its required faculty team.",
+                )
+
+    labs_by_scope: Dict[Tuple[str, str], Dict[str, Any]] = {}
+    for slot in schedulable_slots:
+        if not slot.get("is_lab"):
+            continue
+        scope_key = (str(slot.get("timetable_id")), str(slot.get("subject_id")))
+        row = labs_by_scope.setdefault(
+            scope_key,
+            {"count": int(slot.get("required_batch_count") or 1), "batches": set()},
+        )
+        if slot.get("batch"):
+            row["batches"].add(str(slot["batch"]))
+    for (_, subject_id), row in labs_by_scope.items():
+        if row["count"] > 1 and row["batches"] != {
+            f"B{batch_index}" for batch_index in range(1, row["count"] + 1)
+        }:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Laboratory subject '{subject_id}' lacks a required batch rotation.",
+            )
+
+    subject_data = await subject_repository.list_all_paginated()
+    faculty_data = await faculty_repository.list_all_paginated()
+    room_data = await room_repository.list_all_paginated()
+    lab_data = await lab_repository.list_all_paginated()
+    duty_data = await institutional_duty_repository.list_all_paginated(filters={"is_active": True})
+    allotment_data = await allotment_repository.list_all_paginated(
+        filters={
+            "academic_year": current_scope.get("academic_year"),
+            "semester": current_scope.get("semester"),
+        }
+    )
+    finalized_preferences = await subject_preference_repository.get_preferences_for_generation(
+        department_id=current_scope.get("department_id"),
+        academic_year=current_scope.get("academic_year"),
+        semester=current_scope.get("semester"),
+    )
+    faculty_subject_rank: Dict[Tuple[str, str], int] = {}
+    for preference in finalized_preferences:
+        faculty_id = preference.get("faculty_id")
+        for item in get_effective_ranked_preferences(preference):
+            subject_id = item.get("subject_id")
+            rank = item.get("preference_rank")
+            if faculty_id and subject_id and isinstance(rank, int):
+                key = (str(faculty_id), str(subject_id))
+                faculty_subject_rank[key] = min(rank, faculty_subject_rank.get(key, rank))
+    subjects_map = {item["id"]: Subject(**item) for item in subject_data if item.get("id")}
+    faculty_map = {item["id"]: FacultyProfile(**item) for item in faculty_data if item.get("id")}
+    rooms_map = {item["id"]: Room(**item) for item in room_data if item.get("id")}
+    labs_map = {item["id"]: Lab(**item) for item in lab_data if item.get("id")}
+    normalized_events = normalize_common_events_from_sources(
+        await common_institutional_event_repository.list_all_paginated(),
+        await institutional_assignment_repository.list_all_paginated(),
+    )
+    events_by_id = {str(event["id"]): event for event in normalized_events}
+
+    for slot in schedulable_slots:
+        subject = subjects_map.get(str(slot.get("subject_id") or ""))
+        if subject is None:
+            event = events_by_id.get(str(slot.get("common_event_id") or ""))
+            if not event:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Scheduled slot '{slot.get('id')}' references a missing subject or event.",
+                )
+            assigned_team = {
+                faculty_id
+                for faculty_id in [slot.get("faculty_id"), *(slot.get("co_faculty_ids") or [])]
+                if faculty_id
+            }
+            required_event_team = {
+                faculty_id
+                for faculty_id in [event.get("faculty_id"), *(event.get("co_faculty_ids") or [])]
+                if faculty_id
+            }
+            if required_event_team and assigned_team != required_event_team:
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Common event '{event['id']}' does not retain its required faculty team.",
+                )
+            if any(
+                faculty_id not in faculty_map
+                or not faculty_map[faculty_id].is_active
+                or faculty_map[faculty_id].is_placeholder
+                for faculty_id in assigned_team
+            ):
+                raise HTTPException(
+                    status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                    detail=f"Common event '{event['id']}' has a missing or inactive faculty assignment.",
+                )
+            continue
+        role = classify_subject_priority_role(subject)
+        allotted_faculty = sorted({
+            str(faculty_id)
+            for allotment in allotment_data
+            if allotment.get("subject_id") == subject.id
+            and allotment.get("section") == current_scope.get("section")
+            for faculty_id in [
+                allotment.get("faculty_id"),
+                *(allotment.get("co_faculty_ids") or []),
+            ]
+            if faculty_id
+        })
+        eligible, _ = timetable_solver._build_candidate_pool_and_eligibility(
+            subject=subject,
+            allotted_fac_ids=allotted_faculty,
+            effective_faculty_profiles=faculty_map,
+            faculty_subject_rank=faculty_subject_rank,
+            faculty_available_capacity={
+                faculty_id: profile.max_weekly_hours
+                for faculty_id, profile in faculty_map.items()
+            },
+            request_department_id=current_scope.get("department_id"),
+            subject_role=role,
+        )
+        assigned_team = {
+            faculty_id
+            for faculty_id in [slot.get("faculty_id"), *(slot.get("co_faculty_ids") or [])]
+            if faculty_id
+        }
+        if not assigned_team.issubset(set(eligible)):
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Scheduled slot '{slot.get('id')}' has an ineligible or inactive faculty assignment.",
+            )
+
+    current_event_ids = {
+        str(slot["common_event_id"])
+        for slot in all_slots
+        if slot.get("common_event_id")
+    }
+    for event_id in current_event_ids:
+        event_slots = [
+            slot for slot in all_slot_data
+            if str(slot.get("common_event_id") or "") == event_id
+        ]
+        signatures_by_timetable: Dict[str, set] = {}
+        for slot in event_slots:
+            tt_id = str(slot.get("timetable_id") or "")
+            signatures_by_timetable.setdefault(tt_id, set()).add((
+                str(slot.get("day", "")).upper(),
+                int(slot.get("session_start_period") or slot.get("slot_number") or slot.get("period") or 0),
+                int(slot.get("session_duration_slots") or 1),
+            ))
+        signatures = {
+            signature
+            for timetable_signatures in signatures_by_timetable.values()
+            for signature in timetable_signatures
+        }
+        if len(signatures) != 1:
+            raise HTTPException(
+                status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                detail=f"Common event '{event_id}' is not synchronized across sections.",
+            )
+
+        event = events_by_id.get(event_id)
+        if event:
+            expected_semesters = {int(value) for value in event.get("semesters") or []}
+            expected_departments = {str(value) for value in event.get("department_ids") or []}
+            expected_sections = {str(value).upper() for value in event.get("sections") or []}
+            event_semester_type = str(event.get("semester_type") or "").upper()
+            participant_timetables = []
+            for header in raw_timetables:
+                if header.get("academic_year") != event.get("academic_year"):
+                    continue
+                if expected_semesters and int(header.get("semester") or 0) not in expected_semesters:
+                    continue
+                if not expected_semesters and event_semester_type:
+                    if determine_semester_type(header.get("semester")).value != event_semester_type:
+                        continue
+                if expected_departments and str(header.get("department_id")) not in expected_departments:
+                    continue
+                if expected_sections and str(header.get("section", "")).upper() not in expected_sections:
+                    continue
+                participant_timetables.append(str(header["id"]))
+            for participant_id in participant_timetables:
+                if not any(
+                    str(slot.get("timetable_id")) == participant_id
+                    and str(slot.get("common_event_id")) == event_id
+                    for slot in all_slot_data
+                ):
+                    raise HTTPException(
+                        status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+                        detail=f"Common event '{event_id}' is missing from a participating section.",
+                    )
+
+    current_models = [TimetableSlot(**slot) for slot in all_slots]
+    same_term_external = []
+    for slot in all_slot_data:
+        parent = timetable_by_id.get(str(slot.get("timetable_id") or ""))
+        if not parent or parent.get("id") == timetable_id:
+            continue
+        if parent.get("academic_year") != current_scope.get("academic_year"):
+            continue
+        if determine_semester_type(parent.get("semester")) != determine_semester_type(
+            current_scope.get("semester")
+        ):
+            continue
+        same_term_external.append(TimetableSlot(**slot))
+
+    validation = schedule_validator.validate_slots(
+        slots=current_models,
+        subjects_map=subjects_map,
+        faculty_map=faculty_map,
+        rooms_map=rooms_map,
+        labs_map=labs_map,
+        external_department_slots=same_term_external,
+        institutional_duties=duty_data,
+    )
+    if not validation.is_valid:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail={
+                "message": "Timetable fails current mandatory conflict validation.",
+                "clashes": validation.clashes,
+            },
+        )
 
 
 @router.put("/{timetable_id}", response_model=Timetable)
@@ -900,10 +2075,32 @@ async def update_timetable(
     payload: TimetableUpdate,
     auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
 ):
-    """Updates timetable status (e.g. DRAFT -> PUBLISHED)."""
+    """Updates timetable status through the simplified lifecycle (DRAFT -> FINALIZED -> PUBLISHED)."""
     existing = await timetable_repository.get_or_raise(timetable_id)
-    check_department_access(auth_ctx, existing.get("department_id"))
-    updated = await timetable_repository.update(timetable_id, payload.model_dump(exclude_unset=True))
+    check_department_access(
+        auth_ctx,
+        existing.get("department_id"),
+        allow_basic_science_first_year=_is_first_year_tt(existing),
+    )
+    requested_status = payload.status
+    if requested_status in (TimetableStatus.FINALIZED, TimetableStatus.PUBLISHED):
+        await _assert_timetable_ready_for_lifecycle(existing)
+        try:
+            updated = await timetable_repository.transition_status_if_unchanged(
+                timetable_id,
+                requested_status.value,
+                expected_version=int(existing.get("version", 1)),
+                expected_fingerprint=str(existing["schedule_state_fingerprint"]),
+            )
+        except ConcurrencyConflictError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_409_CONFLICT,
+                detail=str(exc),
+            ) from exc
+    else:
+        updated = await timetable_repository.update(
+            timetable_id, payload.model_dump(mode="json", exclude_unset=True)
+        )
     await cache_manager.invalidate_timetable(timetable_id, existing.get("department_id"))
     return updated
 
@@ -913,8 +2110,36 @@ async def delete_timetable(
     timetable_id: str,
     auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
 ):
-    """Deletes a draft timetable and cascades removal of child slots."""
+    """Deletes a draft timetable, cascades removal of child slots, and recalculates affected workloads."""
     existing = await timetable_repository.get_or_raise(timetable_id)
-    check_department_access(auth_ctx, existing.get("department_id"))
+    check_department_access(
+        auth_ctx,
+        existing.get("department_id"),
+        allow_basic_science_first_year=_is_first_year_tt(existing),
+    )
+
+    existing_slots = await timetable_slot_repository.list_all(
+        filters={"timetable_id": timetable_id}, limit=500
+    )
+    affected_faculty = {
+        fid
+        for s in existing_slots
+        for fid in [s.get("faculty_id"), *(s.get("co_faculty_ids") or [])]
+        if fid
+    }
+
     await timetable_repository.delete(timetable_id)
+
+    if affected_faculty and existing.get("academic_year") and existing.get("semester") is not None:
+        for fac_id in sorted(affected_faculty):
+            try:
+                await workload_service.recalculate_and_persist_faculty_workload(
+                    faculty_id=fac_id,
+                    academic_year=existing["academic_year"],
+                    semester=existing["semester"],
+                    department_id=existing.get("department_id"),
+                )
+            except Exception as exc:
+                logger.warning("Workload recalculation failed for faculty=%s after timetable delete: %s", fac_id, exc)
+
     await cache_manager.invalidate_timetable(timetable_id, existing.get("department_id"))

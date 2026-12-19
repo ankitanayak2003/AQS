@@ -146,7 +146,7 @@ def seed_catalog():
 
 
 def test_load_and_empty_allotments():
-    dean_ctx = make_auth(UserRole.DEAN, None, "usr_dean")
+    admin_ctx = make_auth(UserRole.ADMIN, None, "usr_admin")
     empty = sync_runner(
         list_allotments(
             academic_year=None,
@@ -155,10 +155,9 @@ def test_load_and_empty_allotments():
             faculty_id=None,
             subject_id=None,
             section=None,
-            is_locked=None,
             limit=100,
             offset=0,
-            auth_ctx=dean_ctx,
+            auth_ctx=admin_ctx,
         )
     )
     assert empty == []
@@ -247,7 +246,6 @@ def test_create_update_upsert_and_duplicate_prevention():
             faculty_id=None,
             subject_id=None,
             section=None,
-            is_locked=None,
             limit=100,
             offset=0,
             auth_ctx=aids_coord,
@@ -268,7 +266,7 @@ def test_create_update_upsert_and_duplicate_prevention():
 
 def test_invalid_subject_or_faculty_rejected():
     seed_catalog()
-    dean_ctx = make_auth(UserRole.DEAN, None, "usr_dean")
+    admin_ctx = make_auth(UserRole.ADMIN, None, "usr_admin")
 
     with pytest.raises(RelationshipValidationError):
         sync_runner(
@@ -281,7 +279,7 @@ def test_invalid_subject_or_faculty_rejected():
                     faculty_id="fac_aids_1",
                     section="A",
                 ),
-                auth_ctx=dean_ctx,
+                auth_ctx=admin_ctx,
             )
         )
 
@@ -296,7 +294,7 @@ def test_invalid_subject_or_faculty_rejected():
                     faculty_id="fac_nonexistent",
                     section="A",
                 ),
-                auth_ctx=dean_ctx,
+                auth_ctx=admin_ctx,
             )
         )
 
@@ -305,7 +303,7 @@ def test_role_isolation_dean_basic_science_and_first_year_null_dept():
     seed_catalog()
     aids_coord = make_auth(UserRole.DEPARTMENT_COORDINATOR, "dept_aids", "usr_aids")
     bs_coord = make_auth(UserRole.BASIC_SCIENCE_COORDINATOR, "dept_chemistry", "usr_bs")
-    dean_ctx = make_auth(UserRole.DEAN, None, "usr_dean")
+    admin_ctx = make_auth(UserRole.ADMIN, None, "usr_admin")
 
     # Dept Coordinator cannot create allotment in another department (dept_cse)
     with pytest.raises(HTTPException) as exc1:
@@ -383,7 +381,6 @@ def test_role_isolation_dean_basic_science_and_first_year_null_dept():
             faculty_id=None,
             subject_id=None,
             section=None,
-            is_locked=None,
             limit=100,
             offset=0,
             auth_ctx=bs_coord,
@@ -391,7 +388,7 @@ def test_role_isolation_dean_basic_science_and_first_year_null_dept():
     )
     assert [a["id"] for a in bs_list] == [fy_alt["id"]]
 
-    # Dean has institution-wide access across depts and First Year
+    # Institutional Admin has institution-wide access across depts and First Year
     sync_runner(
         upsert_allotment(
             AllotmentCreate(
@@ -402,10 +399,10 @@ def test_role_isolation_dean_basic_science_and_first_year_null_dept():
                 faculty_id="fac_aids_1",
                 section="A",
             ),
-            auth_ctx=dean_ctx,
+            auth_ctx=admin_ctx,
         )
     )
-    dean_list = sync_runner(
+    admin_list = sync_runner(
         list_allotments(
             academic_year=None,
             department_id=None,
@@ -413,13 +410,12 @@ def test_role_isolation_dean_basic_science_and_first_year_null_dept():
             faculty_id=None,
             subject_id=None,
             section=None,
-            is_locked=None,
             limit=100,
             offset=0,
-            auth_ctx=dean_ctx,
+            auth_ctx=admin_ctx,
         )
     )
-    assert len(dean_list) == 2
+    assert len(admin_list) == 2
 
     # Delete allotment works
     sync_runner(delete_allotment(fy_alt["id"], auth_ctx=bs_coord))
@@ -447,9 +443,9 @@ def test_basic_science_coordinator_restricted_to_math_physics_chemistry():
     )
 
     bs_coord = make_auth(UserRole.BASIC_SCIENCE_COORDINATOR, "dept_chemistry", "usr_bs")
-    dean_ctx = make_auth(UserRole.DEAN, None, "usr_dean")
+    admin_ctx = make_auth(UserRole.ADMIN, None, "usr_admin")
 
-    # Dean creates allotment for non-BS departmentless subject
+    # Institutional Admin creates allotment for non-BS departmentless subject
     uhv_alt = sync_runner(
         create_allotment(
             AllotmentCreate(
@@ -460,7 +456,7 @@ def test_basic_science_coordinator_restricted_to_math_physics_chemistry():
                 faculty_id="fac_phy_1",
                 section="A",
             ),
-            auth_ctx=dean_ctx,
+            auth_ctx=admin_ctx,
         )
     )
 
@@ -519,7 +515,6 @@ def test_basic_science_coordinator_restricted_to_math_physics_chemistry():
             faculty_id=None,
             subject_id=None,
             section=None,
-            is_locked=None,
             limit=100,
             offset=0,
             auth_ctx=bs_coord,
@@ -606,7 +601,7 @@ def test_update_allotment_rejects_cross_scope_collision():
 
 def test_missing_or_empty_department_identity_fails_closed():
     seed_catalog()
-    dean_ctx = make_auth(UserRole.DEAN, None, "usr_dean")
+    admin_ctx = make_auth(UserRole.ADMIN, None, "usr_admin")
     sync_runner(
         create_allotment(
             AllotmentCreate(
@@ -617,7 +612,7 @@ def test_missing_or_empty_department_identity_fails_closed():
                 faculty_id="fac_aids_1",
                 section="A",
             ),
-            auth_ctx=dean_ctx,
+            auth_ctx=admin_ctx,
         )
     )
 
@@ -644,7 +639,6 @@ def test_missing_or_empty_department_identity_fails_closed():
                     faculty_id=None,
                     subject_id=None,
                     section=None,
-                    is_locked=None,
                     limit=100,
                     offset=0,
                     auth_ctx=unassigned_coord,
@@ -660,7 +654,7 @@ def test_missing_or_empty_department_identity_fails_closed():
 def test_department_coordinator_cannot_escape_scope_or_read_first_year_allotment():
     seed_catalog()
     aids_coord = make_auth(UserRole.DEPARTMENT_COORDINATOR, "dept_aids", "usr_aids")
-    dean_ctx = make_auth(UserRole.DEAN, None, "usr_dean")
+    admin_ctx = make_auth(UserRole.ADMIN, None, "usr_admin")
 
     fy_alt = sync_runner(
         create_allotment(
@@ -672,7 +666,7 @@ def test_department_coordinator_cannot_escape_scope_or_read_first_year_allotment
                 faculty_id="fac_phy_1",
                 section="A",
             ),
-            auth_ctx=dean_ctx,
+            auth_ctx=admin_ctx,
         )
     )
 

@@ -542,8 +542,8 @@ def test_semester_mapping_logic():
 # 5. Basic Science Generation & Dean-Locked Preservation Tests
 # ==============================================================================
 
-def test_basic_science_first_year_generation_with_dean_locked_preservation():
-    """Confirms First Year cycle generation (department_id=None) works and preserves Dean-locked slots."""
+def test_basic_science_first_year_generation_without_locking():
+    """Confirms First Year cycle generation (department_id=None) works independently and regenerates without unlocking."""
     async def _run():
         auth = make_auth(UserRole.BASIC_SCIENCE_COORDINATOR, department_id=None)
 
@@ -578,21 +578,6 @@ def test_basic_science_first_year_generation_with_dean_locked_preservation():
             "weekly_hours_allocated": 3,
         })
 
-        # 4. Dean-locked slot in Sem 1 Sec A
-        await allotment_repository.create("alt_dean_lock_1", {
-            "id": "alt_dean_lock_1",
-            "academic_year": "2026-2027",
-            "semester": 1,
-            "department_id": None,
-            "section": "A",
-            "is_locked": True,
-            "lock_reason": "First Year Induction Ceremony",
-            "day": "MONDAY",
-            "period": 2,
-            "slot_number": 2,
-            "venue": "Main Auditorium",
-        })
-
         req = TimetableGenerationRequest(
             academic_year="2026-2027",
             semester=1,
@@ -602,13 +587,15 @@ def test_basic_science_first_year_generation_with_dean_locked_preservation():
             lunch_period=5,
         )
 
+        # First generation produces DRAFT directly with no lock flags required
         res = await generate_timetable(req, auth_ctx=auth)
         assert res.status in ("OPTIMAL", "FEASIBLE")
+        assert len(res.slots) >= 3
+        assert all(not s.get("is_locked") for s in res.slots)
 
-        # Confirm Dean-locked slot is preserved at Monday Period 2
-        monday_p2 = next((s for s in res.slots if s["day"] == "MONDAY" and s["slot_number"] == 2), None)
-        assert monday_p2 is not None
-        assert monday_p2.get("is_locked") is True
-        assert "First Year Induction Ceremony" in monday_p2.get("lock_reason", "")
+        # Second regeneration succeeds without unlocking
+        res2 = await generate_timetable(req, auth_ctx=auth)
+        assert res2.status in ("OPTIMAL", "FEASIBLE")
+        assert len(res2.slots) >= 3
 
     sync_runner(_run())

@@ -1,7 +1,6 @@
 import React, { useState, useRef } from 'react';
 import {
   CheckCircle2,
-  Lock,
 } from 'lucide-react';
 import { useWorkflow } from '../../context/WorkflowContext';
 import { DownloadPdfButton } from '../common/DownloadPdfButton';
@@ -108,16 +107,12 @@ export const BasicScienceTimetablePreview: React.FC = () => {
                     {day}
                   </td>
                   {periods.map((p) => {
-                    // Monday P1-P2 is Dean's Basic Science Induction
+                    // Monday P1-P2 is First Year Induction Reference
                     if (day === 'Monday' && (p === 1 || p === 2)) {
                       return (
-                        <td key={p} className="p-2 border-l border-border-beige bg-amber-50/70 text-amber-900">
+                        <td key={p} className="p-2 border-l border-border-beige bg-canvas-paper text-ink">
                           <div className="font-mono text-[10px] font-bold">INDUCTION</div>
                           <div className="text-[10px] font-medium">Universal Human Values</div>
-                          <div className="text-[9px] font-mono text-amber-800 flex items-center justify-center gap-1 mt-0.5">
-                            <Lock className="w-2.5 h-2.5" />
-                            <span>Dean Locked</span>
-                          </div>
                         </td>
                       );
                     }

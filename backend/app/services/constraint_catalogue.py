@@ -268,7 +268,7 @@ PROTECTED_HARD_CONSTRAINTS: Dict[str, Dict[str, Any]] = {
     },
     "HARD_MAX_WORKLOAD": {
         "name": "Statutory Faculty Maximum Workload Limit",
-        "description": "Faculty weekly teaching hours cannot exceed regulatory designation ceilings (16 hrs Asst Prof, 14 hrs Assoc Prof/Prof, 8 hrs HoD, 4 hrs Dean).",
+        "description": "Faculty weekly teaching hours cannot exceed regulatory designation ceilings (16 hrs Asst Prof, 14 hrs Assoc Prof, 12 hrs Prof/HOD).",
         "enforcement": "SUM(dur * Z[u, f]) <= faculty_available_capacity[f]",
         "is_immutable": True,
     },

@@ -271,10 +271,10 @@ class TestCrossDepartmentAllocation:
 # =====================================================================
 
 class TestIncompleteDataHandling:
-    """Verifies that missing or incomplete institutional data safely fails with clear diagnostics."""
+    """Verifies that missing or incomplete institutional data remains explicitly unscheduled."""
 
     def test_unallotted_subjects_safely_reported(self, cse_department_setup):
-        """When a required subject has no candidate faculty pool, engine returns INFEASIBLE with clear reason."""
+        """When no eligible faculty exists, required sessions are not silently dropped."""
         rm, lb, facs, subs, allots = cse_department_setup
 
         req = TimetableGenerationRequest(
@@ -294,11 +294,17 @@ class TestIncompleteDataHandling:
             labs=[lb],
         )
 
-        assert res.status == "INFEASIBLE"
-        assert "No eligible faculty candidate pool found" in res.diagnostics.get("reason", "")
+        assert res.status in ("OPTIMAL", "FEASIBLE")
+        assert res.is_complete is False
+        assert res.slots == []
+        assert res.unscheduled_session_count == res.required_session_count
+        assert all(
+            "No eligible faculty candidate" in session["reason"]
+            for session in res.unscheduled_sessions
+        )
 
     def test_missing_available_lab_safely_reported(self, cse_department_setup):
-        """When a practical lab subject is required but no active lab exists, engine returns INFEASIBLE."""
+        """When no active lab exists, the practical units remain explicitly unscheduled."""
         rm, lb, facs, subs, allots = cse_department_setup
 
         req = TimetableGenerationRequest(
@@ -320,8 +326,13 @@ class TestIncompleteDataHandling:
             labs=[],
         )
 
-        assert res.status == "INFEASIBLE"
-        assert "no active labs are available" in res.validation_messages[0].lower()
+        assert res.status in ("OPTIMAL", "FEASIBLE")
+        assert res.is_complete is False
+        assert not any(slot.get("is_lab") for slot in res.slots)
+        assert any(
+            "laboratory" in session["reason"].lower()
+            for session in res.unscheduled_sessions
+        )
 
 
 # =====================================================================

@@ -36,7 +36,12 @@ class MockDocumentReference:
 
     def get(self, transaction: Optional[Any] = None) -> MockDocumentSnapshot:
         if transaction is not None:
-            return transaction.get(self)
+            res = transaction.get(self)
+            if hasattr(res, "exists") and hasattr(res, "to_dict"):
+                return res
+            for snap in res:
+                return snap
+            return MockDocumentSnapshot(self.id, None)
         data = self._store.get(self.id)
         return MockDocumentSnapshot(self.id, data)
 
@@ -164,6 +169,9 @@ class MockCollectionReference:
                 if op == "==" and data.get(field) != val:
                     match = False
                     break
+                if op == "in" and data.get(field) not in val:
+                    match = False
+                    break
             if match:
                 matched += 1
         return MockAggregationQuery(matched)
@@ -174,6 +182,9 @@ class MockCollectionReference:
             match = True
             for field, op, val in self._filters:
                 if op == "==" and data.get(field) != val:
+                    match = False
+                    break
+                if op == "in" and data.get(field) not in val:
                     match = False
                     break
             if match:
@@ -279,26 +290,36 @@ class MockTransaction:
         self._read_only = read_only
         self._id = "mock_tx"
         self._reads: Dict[str, Optional[Dict[str, Any]]] = {}
+        self._query_reads: List[Tuple[MockCollectionReference, Tuple[Tuple[str, Dict[str, Any]], ...]]] = []
         self._writes: List[tuple] = []
         self._has_written = False
 
     def _clean_up(self):
         self._reads.clear()
+        self._query_reads.clear()
         self._writes.clear()
         self._has_written = False
 
     def _begin(self, retry_id=None):
-        pass
+        self._clean_up()
 
-    def get(self, doc_ref: MockDocumentReference) -> MockDocumentSnapshot:
+    def get(self, doc_ref):
         if self._has_written:
             from firebase_admin import firestore
             err_cls = getattr(firestore, "ReadAfterWriteError", RuntimeError)
             raise err_cls("Firestore transactions do not allow reads after writes.")
+        if isinstance(doc_ref, MockCollectionReference):
+            snapshots = list(doc_ref.stream())
+            fingerprint = tuple(
+                (snapshot.id, snapshot.to_dict())
+                for snapshot in sorted(snapshots, key=lambda item: item.id)
+            )
+            self._query_reads.append((doc_ref, fingerprint))
+            return (snap for snap in snapshots)
         snapshot = doc_ref.get()
         doc_key = f"{doc_ref._collection_name}/{doc_ref.id}"
         self._reads[doc_key] = snapshot.to_dict() if snapshot.exists else None
-        return snapshot
+        return (snap for snap in (snapshot,))
 
     def create(self, doc_ref: MockDocumentReference, data: Dict[str, Any]):
         self._has_written = True
@@ -324,6 +345,16 @@ class MockTransaction:
             curr_data = curr_store.get(doc_id)
             if curr_data != read_data:
                 raise exceptions.Aborted(f"Concurrent conflict on document '{doc_key}'")
+
+        for query, read_fingerprint in self._query_reads:
+            current_fingerprint = tuple(
+                (snapshot.id, snapshot.to_dict())
+                for snapshot in sorted(query.stream(), key=lambda item: item.id)
+            )
+            if current_fingerprint != read_fingerprint:
+                raise exceptions.Aborted(
+                    f"Concurrent conflict in query on collection '{query._name}'"
+                )
 
         # 2. Check create constraints: fails if document exists
         for op, col_name, doc_id, payload in self._writes:
@@ -365,6 +396,9 @@ class MockFirestoreClient:
         if name not in self._collections:
             self._collections[name] = {}
         return MockCollectionReference(self._collections[name], collection_name=name)
+
+    def get_all(self, references):
+        return (reference.get() for reference in references)
 
     def batch(self) -> MockBatch:
         return MockBatch()
