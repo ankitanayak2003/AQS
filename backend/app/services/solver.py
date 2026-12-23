@@ -23,6 +23,7 @@ import threading
 import time
 from typing import List, Dict, Any, Optional, Tuple, Set
 from ortools.sat.python import cp_model
+from app.core.facility_groups import get_physical_facility_key
 
 from app.models.entities import (
     Subject,
@@ -968,21 +969,35 @@ class TimetableSolverEngine:
                     else:
                         _add_unique_at_most_one(sub_cp, terms, seen_faculty_clash_signatures)
 
-        # Venue clashes & Dean locks
+        # Venue clashes & Dean locks (grouped by shared physical laboratory identity)
+        labs_by_id = {l.id: l for l in available_labs}
+        rooms_by_id = {effective_fixed_room.id: effective_fixed_room} if effective_fixed_room else {}
         all_venues = {v for (_, _, _, v) in X.keys()}
-        seen_venue_clash_signatures: Set[Tuple[int, ...]] = set()
+        venues_by_phys: Dict[str, List[str]] = {}
         for v_id in all_venues:
+            phys_key = get_physical_facility_key(v_id, labs_by_id=labs_by_id, rooms_by_id=rooms_by_id)
+            venues_by_phys.setdefault(phys_key, []).append(v_id)
+        seen_venue_clash_signatures: Set[Tuple[int, ...]] = set()
+        for phys_key, group_v_ids in venues_by_phys.items():
             for d in days:
                 for p in periods:
                     v_terms = []
-                    for unit in lab_and_common_units:
-                        u_id, dur = unit["id"], unit["duration"]
-                        for st in range(dur):
-                            if (u_id, d, p - st, v_id) in X:
-                                v_terms.append(X[(u_id, d, p - st, v_id)])
+                    for v_id in group_v_ids:
+                        for unit in lab_and_common_units:
+                            u_id, dur = unit["id"], unit["duration"]
+                            for st in range(dur):
+                                if (u_id, d, p - st, v_id) in X:
+                                    v_terms.append(X[(u_id, d, p - st, v_id)])
                     if not v_terms:
                         continue
-                    if external_venues_busy and external_venues_busy.get((v_id, d, p)):
+                    is_ext_busy = bool(
+                        external_venues_busy
+                        and (
+                            external_venues_busy.get((phys_key, d, p))
+                            or any(external_venues_busy.get((v_id, d, p)) for v_id in group_v_ids)
+                        )
+                    )
+                    if is_ext_busy:
                         sub_cp.Add(sum(v_terms) == 0)
                     else:
                         _add_unique_at_most_one(sub_cp, v_terms, seen_venue_clash_signatures)
@@ -1098,16 +1113,35 @@ class TimetableSolverEngine:
             for (fid, d, p), val in (external_faculty_busy or {}).items()
             if val and fid and str(fid).strip() not in ("", "fac_unassigned", "Unassigned")
         }
-        merged_ext_rooms_busy: Dict[Tuple[str, str, int], bool] = {
-            (str(rid).strip(), str(d).strip().upper(), int(p)): bool(val)
-            for (rid, d, p), val in (external_rooms_busy or {}).items()
-            if val and rid and str(rid).strip() not in ("", "room_default")
-        }
-        normalized_ext_labs_busy: Dict[Tuple[str, str, int], bool] = {
-            (str(lid).strip(), str(d).strip().upper(), int(p)): bool(val)
-            for (lid, d, p), val in (external_labs_busy or {}).items()
-            if val and lid and str(lid).strip()
-        }
+        merged_ext_rooms_busy: Dict[Tuple[str, str, int], bool] = {}
+        for (rid, d, p), val in (external_rooms_busy or {}).items():
+            if val and rid and str(rid).strip() not in ("", "room_default"):
+                clean_rid = str(rid).strip()
+                clean_d = str(d).strip().upper()
+                clean_p = int(p)
+                merged_ext_rooms_busy[(clean_rid, clean_d, clean_p)] = True
+                phys_rid = get_physical_facility_key(
+                    clean_rid,
+                    rooms_by_id={r.id: r for r in rooms},
+                    labs_by_id={l.id: l for l in labs},
+                )
+                if phys_rid and phys_rid != clean_rid:
+                    merged_ext_rooms_busy[(phys_rid, clean_d, clean_p)] = True
+
+        normalized_ext_labs_busy: Dict[Tuple[str, str, int], bool] = {}
+        for (lid, d, p), val in (external_labs_busy or {}).items():
+            if val and lid and str(lid).strip():
+                clean_lid = str(lid).strip()
+                clean_d = str(d).strip().upper()
+                clean_p = int(p)
+                normalized_ext_labs_busy[(clean_lid, clean_d, clean_p)] = True
+                phys_lid = get_physical_facility_key(
+                    clean_lid,
+                    labs_by_id={l.id: l for l in labs},
+                    rooms_by_id={r.id: r for r in rooms},
+                )
+                if phys_lid and phys_lid != clean_lid:
+                    normalized_ext_labs_busy[(phys_lid, clean_d, clean_p)] = True
         if common_events:
             cev_info = extract_common_events_for_scope(
                 common_events=common_events,
@@ -1652,21 +1686,32 @@ class TimetableSolverEngine:
                     else:
                         cp.Add(act_indicator <= 1)
 
-        # 5.6 Room & Laboratory Clash Prevention
+        # 5.6 Room & Laboratory Clash Prevention (including shared physical labs F103/F104 and F107/F108)
         all_venue_ids = {v_id for (_, _, _, v_id) in X.keys()}
-        seen_venue_clash_signatures: Set[Tuple[int, ...]] = set()
+        solver_labs_by_id = {l.id: l for l in available_labs}
+        solver_rooms_by_id = {r.id: r for r in available_rooms}
+        venue_ids_by_phys: Dict[str, List[str]] = {}
         for v_id in all_venue_ids:
+            phys_key = get_physical_facility_key(
+                v_id, labs_by_id=solver_labs_by_id, rooms_by_id=solver_rooms_by_id
+            )
+            venue_ids_by_phys.setdefault(phys_key, []).append(v_id)
+        seen_venue_clash_signatures: Set[Tuple[int, ...]] = set()
+        for phys_key, group_v_ids in venue_ids_by_phys.items():
             for d in days:
                 for p in periods:
                     venue_active = []
-                    for unit in scheduling_units:
-                        u_id, dur = unit["id"], unit["duration"]
-                        for st in range(dur):
-                            if (u_id, d, p - st, v_id) in X:
-                                venue_active.append(X[(u_id, d, p - st, v_id)])
+                    for v_id in group_v_ids:
+                        for unit in scheduling_units:
+                            u_id, dur = unit["id"], unit["duration"]
+                            for st in range(dur):
+                                if (u_id, d, p - st, v_id) in X:
+                                    venue_active.append(X[(u_id, d, p - st, v_id)])
                     if not venue_active:
                         continue
-                    if external_venues_busy.get((v_id, d, p)):
+                    if external_venues_busy.get((phys_key, d, p)) or any(
+                        external_venues_busy.get((v_id, d, p)) for v_id in group_v_ids
+                    ):
                         cp.Add(sum(venue_active) == 0)
                     else:
                         _add_unique_at_most_one(cp, venue_active, seen_venue_clash_signatures)
