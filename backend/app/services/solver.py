@@ -796,9 +796,9 @@ class TimetableSolverEngine:
             # Placement variables Y[u, d, p] and venue variables X[u, d, p, v]
             for d in days:
                 day_upper = str(d).upper()
+                if day_upper == "SATURDAY":
+                    continue
                 for p in periods:
-                    if day_upper == "SATURDAY" and any((p + step) > 3 for step in range(dur)):
-                        continue
                     if str(unit.get("unit_kind") or "").upper() == "NSS" and not unit.get("is_common_event"):
                         if day_upper == "SATURDAY" or p != 6:
                             continue
@@ -1072,7 +1072,12 @@ class TimetableSolverEngine:
                 working_days_count=getattr(request, "working_days_count", None),
                 explicit_days=None,
             )
-        days = [d.value if hasattr(d, "value") else str(d) for d in resolved_days_enum]
+        # Automatic timetable generation must never schedule any class on Saturday (P1-P7 remain empty).
+        days = [
+            d.value if hasattr(d, "value") else str(d)
+            for d in resolved_days_enum
+            if (d.value if hasattr(d, "value") else str(d)).upper() != "SATURDAY"
+        ]
         # In the 7-period institutional grid, Periods 1..7 are all teaching periods and Lunch Break sits between Period 4 and Period 5.
         has_between_4_5_lunch = (request.periods_per_day == 7 and request.lunch_period == 5)
         periods = sorted(
@@ -1286,10 +1291,6 @@ class TimetableSolverEngine:
 
                 for step in range(l_dur):
                     occ_p = l_p + step
-                    if l_day == "SATURDAY" and occ_p > 3:
-                        fixed_slot_conflicts.append(
-                            f"Manually fixed slot for '{l_sub_id}' on SATURDAY Period {occ_p} violates the Saturday afternoon restriction."
-                        )
                     if (not has_between_4_5_lunch and occ_p == lunch_period) or (
                         has_between_4_5_lunch
                         and l_dur > 1
