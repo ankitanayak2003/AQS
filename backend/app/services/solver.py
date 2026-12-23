@@ -1615,6 +1615,15 @@ class TimetableSolverEngine:
                     cp.Add(occ_var <= sum(all_covering))
                 section_period_occupied[(d, p)] = occ_var
 
+        # 5.4b Hard Constraint: Every applicable working day (Monday-Friday) must have at least one class
+        mandatory_non_empty_days = [
+            d for d in days if d in ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY")
+        ]
+        for d in mandatory_non_empty_days:
+            day_occ_vars = [section_period_occupied[(d, p)] for p in periods if (d, p) in section_period_occupied]
+            if day_occ_vars:
+                cp.Add(sum(day_occ_vars) >= 1)
+
         # 5.5 Faculty Double-Booking & Clash Prevention (Lead + Co-Faculty via W)
         faculty_period_active_vars: Dict[Tuple[str, str, int], Any] = {}
         for f_id in all_faculty_ids:
@@ -2324,6 +2333,11 @@ class TimetableSolverEngine:
                 "unsatisfied_reasons": (
                     [
                         "A conflict exists among mandatory faculty, venue, batch, workload, or time constraints.",
+                        *(
+                            ["Every applicable working day (Monday–Friday) must contain at least one scheduled teaching placement."]
+                            if mandatory_non_empty_days
+                            else []
+                        ),
                         "CP-SAT did not compute an unsatisfiable core identifying a single responsible requirement.",
                     ]
                     if status_name == "INFEASIBLE"
@@ -2690,6 +2704,7 @@ class TimetableSolverEngine:
             external_department_slots=ext_validation_slots,
             institutional_duties=institutional_duties,
             lunch_period=request.lunch_period,
+            required_non_empty_days=mandatory_non_empty_days,
         )
         validation_ms = round((time.perf_counter() - t_val_start) * 1000.0, 2)
         logger.info(

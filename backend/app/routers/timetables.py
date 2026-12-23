@@ -1580,6 +1580,7 @@ async def validate_timetable(
         rooms_map=rooms_map,
         labs_map=labs_map,
         institutional_duties=duties,
+        required_non_empty_days=["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
     )
 
 
@@ -2058,6 +2059,7 @@ async def _assert_timetable_ready_for_lifecycle(timetable: Dict[str, Any]) -> No
         labs_map=labs_map,
         external_department_slots=same_term_external,
         institutional_duties=duty_data,
+        required_non_empty_days=["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
     )
     if not validation.is_valid:
         raise HTTPException(

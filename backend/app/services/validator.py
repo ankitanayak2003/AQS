@@ -45,6 +45,7 @@ class ScheduleValidationEngine:
         external_department_slots: Optional[List[TimetableSlot]] = None,
         institutional_duties: Optional[List[Dict[str, Any]]] = None,
         lunch_period: int = 5,
+        required_non_empty_days: Optional[List[str]] = None,
     ) -> TimetableValidationResponse:
         """
         Validates a collection of timetable slots against all institutional, VTU, facility,
@@ -480,6 +481,25 @@ class ScheduleValidationEngine:
                         "type": "DEAN_LOCK_VIOLATION",
                         "severity": "ERROR",
                         "message": f"Dean-locked institutional slot '{lock_desc}' is missing on {l_day} Period {l_period}.",
+                    })
+
+        # 8. Check Non-Empty Working Days (Monday-Friday)
+        if required_non_empty_days:
+            scheduled_days = {
+                (s.day.value if hasattr(s.day, "value") else str(s.day)).upper()
+                for s in slots
+            }
+            for req_day in required_non_empty_days:
+                norm_req_day = str(req_day).upper()
+                if norm_req_day not in scheduled_days:
+                    clashes.append({
+                        "type": "EMPTY_WORKING_DAY",
+                        "severity": "ERROR",
+                        "day": norm_req_day,
+                        "message": (
+                            f"Working day {norm_req_day} has zero scheduled classes. "
+                            "Every applicable working day from Monday to Friday must contain at least one placement."
+                        ),
                     })
 
         error_count = sum(1 for c in clashes if c.get("severity") == "ERROR")
