@@ -8,6 +8,7 @@ from app.repositories import timetable_slot_repository, timetable_repository
 from app.services.workload_service import workload_service
 from app.core.config import settings
 from app.core.cache import cache_manager
+from app.core.facility_groups import resolve_shared_physical_lab_key
 from app.core.dependencies import (
     require_coordinator_or_admin,
     get_optional_user_context,
@@ -40,11 +41,14 @@ async def validate_slot_room_clash(
         s_room = s.get("room_id") or s.get("lab_id") or ""
         if not s_room:
             continue
+        target_shared = resolve_shared_physical_lab_key(clean_rid)
+        slot_shared = resolve_shared_physical_lab_key(s_room, s.get("room_name"))
         if (
             s_room.lower() == clean_rid.lower()
             or s_room.lower() == f"room_{clean_rid.lower()}"
             or s_room.lower() == f"lab_{clean_rid.lower()}"
             or clean_rid.lower() in s_room.lower()
+            or (target_shared is not None and target_shared == slot_shared)
         ):
             s_p = s.get("slot_number") or s.get("period", 1)
             s_dur = s.get("duration_slots") or s.get("duration", 1)

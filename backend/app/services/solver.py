@@ -23,6 +23,7 @@ import threading
 import time
 from typing import List, Dict, Any, Optional, Tuple, Set
 from ortools.sat.python import cp_model
+from app.core.facility_groups import get_physical_facility_key
 
 from app.models.entities import (
     Subject,
@@ -796,9 +797,9 @@ class TimetableSolverEngine:
             # Placement variables Y[u, d, p] and venue variables X[u, d, p, v]
             for d in days:
                 day_upper = str(d).upper()
+                if day_upper == "SATURDAY":
+                    continue
                 for p in periods:
-                    if day_upper == "SATURDAY" and any((p + step) > 3 for step in range(dur)):
-                        continue
                     if str(unit.get("unit_kind") or "").upper() == "NSS" and not unit.get("is_common_event"):
                         if day_upper == "SATURDAY" or p != 6:
                             continue
@@ -968,21 +969,35 @@ class TimetableSolverEngine:
                     else:
                         _add_unique_at_most_one(sub_cp, terms, seen_faculty_clash_signatures)
 
-        # Venue clashes & Dean locks
+        # Venue clashes & Dean locks (grouped by shared physical laboratory identity)
+        labs_by_id = {l.id: l for l in available_labs}
+        rooms_by_id = {effective_fixed_room.id: effective_fixed_room} if effective_fixed_room else {}
         all_venues = {v for (_, _, _, v) in X.keys()}
-        seen_venue_clash_signatures: Set[Tuple[int, ...]] = set()
+        venues_by_phys: Dict[str, List[str]] = {}
         for v_id in all_venues:
+            phys_key = get_physical_facility_key(v_id, labs_by_id=labs_by_id, rooms_by_id=rooms_by_id)
+            venues_by_phys.setdefault(phys_key, []).append(v_id)
+        seen_venue_clash_signatures: Set[Tuple[int, ...]] = set()
+        for phys_key, group_v_ids in venues_by_phys.items():
             for d in days:
                 for p in periods:
                     v_terms = []
-                    for unit in lab_and_common_units:
-                        u_id, dur = unit["id"], unit["duration"]
-                        for st in range(dur):
-                            if (u_id, d, p - st, v_id) in X:
-                                v_terms.append(X[(u_id, d, p - st, v_id)])
+                    for v_id in group_v_ids:
+                        for unit in lab_and_common_units:
+                            u_id, dur = unit["id"], unit["duration"]
+                            for st in range(dur):
+                                if (u_id, d, p - st, v_id) in X:
+                                    v_terms.append(X[(u_id, d, p - st, v_id)])
                     if not v_terms:
                         continue
-                    if external_venues_busy and external_venues_busy.get((v_id, d, p)):
+                    is_ext_busy = bool(
+                        external_venues_busy
+                        and (
+                            external_venues_busy.get((phys_key, d, p))
+                            or any(external_venues_busy.get((v_id, d, p)) for v_id in group_v_ids)
+                        )
+                    )
+                    if is_ext_busy:
                         sub_cp.Add(sum(v_terms) == 0)
                     else:
                         _add_unique_at_most_one(sub_cp, v_terms, seen_venue_clash_signatures)
@@ -1072,7 +1087,12 @@ class TimetableSolverEngine:
                 working_days_count=getattr(request, "working_days_count", None),
                 explicit_days=None,
             )
-        days = [d.value if hasattr(d, "value") else str(d) for d in resolved_days_enum]
+        # Automatic timetable generation must never schedule any class on Saturday (P1-P7 remain empty).
+        days = [
+            d.value if hasattr(d, "value") else str(d)
+            for d in resolved_days_enum
+            if (d.value if hasattr(d, "value") else str(d)).upper() != "SATURDAY"
+        ]
         # In the 7-period institutional grid, Periods 1..7 are all teaching periods and Lunch Break sits between Period 4 and Period 5.
         has_between_4_5_lunch = (request.periods_per_day == 7 and request.lunch_period == 5)
         periods = sorted(
@@ -1093,16 +1113,35 @@ class TimetableSolverEngine:
             for (fid, d, p), val in (external_faculty_busy or {}).items()
             if val and fid and str(fid).strip() not in ("", "fac_unassigned", "Unassigned")
         }
-        merged_ext_rooms_busy: Dict[Tuple[str, str, int], bool] = {
-            (str(rid).strip(), str(d).strip().upper(), int(p)): bool(val)
-            for (rid, d, p), val in (external_rooms_busy or {}).items()
-            if val and rid and str(rid).strip() not in ("", "room_default")
-        }
-        normalized_ext_labs_busy: Dict[Tuple[str, str, int], bool] = {
-            (str(lid).strip(), str(d).strip().upper(), int(p)): bool(val)
-            for (lid, d, p), val in (external_labs_busy or {}).items()
-            if val and lid and str(lid).strip()
-        }
+        merged_ext_rooms_busy: Dict[Tuple[str, str, int], bool] = {}
+        for (rid, d, p), val in (external_rooms_busy or {}).items():
+            if val and rid and str(rid).strip() not in ("", "room_default"):
+                clean_rid = str(rid).strip()
+                clean_d = str(d).strip().upper()
+                clean_p = int(p)
+                merged_ext_rooms_busy[(clean_rid, clean_d, clean_p)] = True
+                phys_rid = get_physical_facility_key(
+                    clean_rid,
+                    rooms_by_id={r.id: r for r in rooms},
+                    labs_by_id={l.id: l for l in labs},
+                )
+                if phys_rid and phys_rid != clean_rid:
+                    merged_ext_rooms_busy[(phys_rid, clean_d, clean_p)] = True
+
+        normalized_ext_labs_busy: Dict[Tuple[str, str, int], bool] = {}
+        for (lid, d, p), val in (external_labs_busy or {}).items():
+            if val and lid and str(lid).strip():
+                clean_lid = str(lid).strip()
+                clean_d = str(d).strip().upper()
+                clean_p = int(p)
+                normalized_ext_labs_busy[(clean_lid, clean_d, clean_p)] = True
+                phys_lid = get_physical_facility_key(
+                    clean_lid,
+                    labs_by_id={l.id: l for l in labs},
+                    rooms_by_id={r.id: r for r in rooms},
+                )
+                if phys_lid and phys_lid != clean_lid:
+                    normalized_ext_labs_busy[(phys_lid, clean_d, clean_p)] = True
         if common_events:
             cev_info = extract_common_events_for_scope(
                 common_events=common_events,
@@ -1286,10 +1325,6 @@ class TimetableSolverEngine:
 
                 for step in range(l_dur):
                     occ_p = l_p + step
-                    if l_day == "SATURDAY" and occ_p > 3:
-                        fixed_slot_conflicts.append(
-                            f"Manually fixed slot for '{l_sub_id}' on SATURDAY Period {occ_p} violates the Saturday afternoon restriction."
-                        )
                     if (not has_between_4_5_lunch and occ_p == lunch_period) or (
                         has_between_4_5_lunch
                         and l_dur > 1
@@ -1615,6 +1650,15 @@ class TimetableSolverEngine:
                     cp.Add(occ_var <= sum(all_covering))
                 section_period_occupied[(d, p)] = occ_var
 
+        # 5.4b Hard Constraint: Every applicable working day (Monday-Friday) must have at least one class
+        mandatory_non_empty_days = [
+            d for d in days if d in ("MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY")
+        ]
+        for d in mandatory_non_empty_days:
+            day_occ_vars = [section_period_occupied[(d, p)] for p in periods if (d, p) in section_period_occupied]
+            if day_occ_vars:
+                cp.Add(sum(day_occ_vars) >= 1)
+
         # 5.5 Faculty Double-Booking & Clash Prevention (Lead + Co-Faculty via W)
         faculty_period_active_vars: Dict[Tuple[str, str, int], Any] = {}
         for f_id in all_faculty_ids:
@@ -1642,21 +1686,32 @@ class TimetableSolverEngine:
                     else:
                         cp.Add(act_indicator <= 1)
 
-        # 5.6 Room & Laboratory Clash Prevention
+        # 5.6 Room & Laboratory Clash Prevention (including shared physical labs F103/F104 and F107/F108)
         all_venue_ids = {v_id for (_, _, _, v_id) in X.keys()}
-        seen_venue_clash_signatures: Set[Tuple[int, ...]] = set()
+        solver_labs_by_id = {l.id: l for l in available_labs}
+        solver_rooms_by_id = {r.id: r for r in available_rooms}
+        venue_ids_by_phys: Dict[str, List[str]] = {}
         for v_id in all_venue_ids:
+            phys_key = get_physical_facility_key(
+                v_id, labs_by_id=solver_labs_by_id, rooms_by_id=solver_rooms_by_id
+            )
+            venue_ids_by_phys.setdefault(phys_key, []).append(v_id)
+        seen_venue_clash_signatures: Set[Tuple[int, ...]] = set()
+        for phys_key, group_v_ids in venue_ids_by_phys.items():
             for d in days:
                 for p in periods:
                     venue_active = []
-                    for unit in scheduling_units:
-                        u_id, dur = unit["id"], unit["duration"]
-                        for st in range(dur):
-                            if (u_id, d, p - st, v_id) in X:
-                                venue_active.append(X[(u_id, d, p - st, v_id)])
+                    for v_id in group_v_ids:
+                        for unit in scheduling_units:
+                            u_id, dur = unit["id"], unit["duration"]
+                            for st in range(dur):
+                                if (u_id, d, p - st, v_id) in X:
+                                    venue_active.append(X[(u_id, d, p - st, v_id)])
                     if not venue_active:
                         continue
-                    if external_venues_busy.get((v_id, d, p)):
+                    if external_venues_busy.get((phys_key, d, p)) or any(
+                        external_venues_busy.get((v_id, d, p)) for v_id in group_v_ids
+                    ):
                         cp.Add(sum(venue_active) == 0)
                     else:
                         _add_unique_at_most_one(cp, venue_active, seen_venue_clash_signatures)
@@ -2324,6 +2379,11 @@ class TimetableSolverEngine:
                 "unsatisfied_reasons": (
                     [
                         "A conflict exists among mandatory faculty, venue, batch, workload, or time constraints.",
+                        *(
+                            ["Every applicable working day (Monday–Friday) must contain at least one scheduled teaching placement."]
+                            if mandatory_non_empty_days
+                            else []
+                        ),
                         "CP-SAT did not compute an unsatisfiable core identifying a single responsible requirement.",
                     ]
                     if status_name == "INFEASIBLE"
@@ -2690,6 +2750,7 @@ class TimetableSolverEngine:
             external_department_slots=ext_validation_slots,
             institutional_duties=institutional_duties,
             lunch_period=request.lunch_period,
+            required_non_empty_days=mandatory_non_empty_days,
         )
         validation_ms = round((time.perf_counter() - t_val_start) * 1000.0, 2)
         logger.info(

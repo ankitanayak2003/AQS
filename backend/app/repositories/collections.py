@@ -720,6 +720,10 @@ class TimetableRepository(BaseFirestoreRepository):
                         ext_room_busy[(es_room.lower(), es_day, occ_p)] = es_tt
                 if es_lab:
                     ext_lab_busy[(es_lab.lower(), es_day, occ_p)] = es_tt
+                from app.core.facility_groups import resolve_shared_physical_lab_key
+                shared_es_lab = resolve_shared_physical_lab_key(es_lab, es_room, es.get("room_name"))
+                if shared_es_lab:
+                    ext_lab_busy[(shared_es_lab.lower(), es_day, occ_p)] = es_tt
 
         seen_fac_windows: Dict[Tuple[str, str, int], str] = {}
         seen_room_windows: Dict[Tuple[str, str, int], str] = {}
@@ -782,6 +786,19 @@ class TimetableRepository(BaseFirestoreRepository):
                             f"Cross-department laboratory clash on {p_day} Period {occ_p}: lab '{p_lab_id}' is already booked by '{ext_lab_busy[lk]}'."
                         )
                     seen_lab_windows[lk] = p_sub
+                from app.core.facility_groups import resolve_shared_physical_lab_key
+                shared_p_lab = resolve_shared_physical_lab_key(p_lab_id, p_room_id, p_raw_room)
+                if shared_p_lab:
+                    slk = (shared_p_lab.lower(), p_day, occ_p)
+                    if slk in seen_lab_windows:
+                        raise RelationshipValidationError(
+                            f"Shared laboratory overlap in draft on {p_day} Period {occ_p}: '{p_lab_id or p_raw_room or p_room_id}' shares physical lab space with '{seen_lab_windows[slk]}'."
+                        )
+                    if slk in ext_lab_busy:
+                        raise RelationshipValidationError(
+                            f"Cross-department shared laboratory clash on {p_day} Period {occ_p}: '{p_lab_id or p_raw_room or p_room_id}' shares physical lab space already booked by '{ext_lab_busy[slk]}'."
+                        )
+                    seen_lab_windows[slk] = p_sub
 
         # Use bounded batches after all read-only validation has succeeded.
         batch = db.batch()

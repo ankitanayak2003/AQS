@@ -16,6 +16,7 @@ from app.repositories import (
 )
 from app.core.config import settings
 from app.core.cache import cache_manager
+from app.core.facility_groups import resolve_shared_physical_lab_key
 from app.core.realtime import realtime_broadcaster
 from app.core.dependencies import (
     require_dean_or_admin,
@@ -278,12 +279,15 @@ async def check_room_clash(
         if not slot_room:
             continue
 
-        # Check room identifier or room number match
+        # Check room identifier, room number, or shared physical lab group (F103/F104, F107/F108)
+        target_shared = resolve_shared_physical_lab_key(clean_rid)
+        slot_shared = resolve_shared_physical_lab_key(slot_room, slot.get("room_name"))
         room_matches = (
             slot_room.lower() == clean_rid.lower()
             or slot_room.lower() == f"room_{clean_rid.lower()}"
             or slot_room.lower() == f"lab_{clean_rid.lower()}"
             or clean_rid.lower() in slot_room.lower()
+            or (target_shared is not None and target_shared == slot_shared)
         )
 
         if not room_matches:

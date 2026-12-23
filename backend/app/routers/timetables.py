@@ -57,6 +57,7 @@ from app.services.academic_resolution import (
     validate_stream_value,
 )
 from app.services.solver import timetable_solver, resolve_working_days, BASIC_SCIENCE_DEPT_IDS
+from app.core.facility_groups import get_physical_facility_key
 from app.services.validator import schedule_validator
 from app.services.workload_service import workload_service, determine_semester_type
 from app.services.common_event_service import (
@@ -1242,8 +1243,19 @@ async def generate_timetable(
                         external_faculty_busy[(cf, s_day, occupied_p)] = busy_tag
                 if s_room:
                     external_rooms_busy[(s_room, s_day, occupied_p)] = True
+                    phys_room = get_physical_facility_key(
+                        s_room, labs_by_id=raw_lab_by_id, rooms_by_id=raw_room_by_id
+                    )
+                    if phys_room != s_room:
+                        external_rooms_busy[(phys_room, s_day, occupied_p)] = True
+                        external_labs_busy[(phys_room, s_day, occupied_p)] = True
                 if s_lab:
                     external_labs_busy[(s_lab, s_day, occupied_p)] = True
+                    phys_lab = get_physical_facility_key(
+                        s_lab, labs_by_id=raw_lab_by_id, rooms_by_id=raw_room_by_id
+                    )
+                    if phys_lab != s_lab:
+                        external_labs_busy[(phys_lab, s_day, occupied_p)] = True
 
     if unresolved_legacy_resources:
         raise HTTPException(
@@ -1580,6 +1592,7 @@ async def validate_timetable(
         rooms_map=rooms_map,
         labs_map=labs_map,
         institutional_duties=duties,
+        required_non_empty_days=["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
     )
 
 
@@ -2058,6 +2071,7 @@ async def _assert_timetable_ready_for_lifecycle(timetable: Dict[str, Any]) -> No
         labs_map=labs_map,
         external_department_slots=same_term_external,
         institutional_duties=duty_data,
+        required_non_empty_days=["MONDAY", "TUESDAY", "WEDNESDAY", "THURSDAY", "FRIDAY"],
     )
     if not validation.is_valid:
         raise HTTPException(
