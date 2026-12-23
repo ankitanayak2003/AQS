@@ -8,6 +8,7 @@ import {
   Calendar,
   X,
   Trash2,
+  Pencil,
   Loader2,
   Sparkles,
 } from 'lucide-react';
@@ -110,6 +111,14 @@ export const DeptTimetableEditor: React.FC = () => {
   const [modalRoom, setModalRoom] = useState<string>('');
   const [modalRoomClash, setModalRoomClash] = useState<string | null>(null);
   const [dragOverCell, setDragOverCell] = useState<string | null>(null);
+
+  // Edit Placement Modal State
+  const [editingPlacement, setEditingPlacement] = useState<(DeptPlacement & { batch?: string | null }) | null>(null);
+  const [editSubjectId, setEditSubjectId] = useState<string>('');
+  const [editFaculty, setEditFaculty] = useState<string>('');
+  const [editRoom, setEditRoom] = useState<string>('');
+  const [editBatch, setEditBatch] = useState<string>('');
+  const [editRoomClash, setEditRoomClash] = useState<string | null>(null);
 
   const activeScopeRef = useRef<string>(timetableKey);
   const previousScopeRef = useRef<string | null>(null);
@@ -443,6 +452,165 @@ export const DeptTimetableEditor: React.FC = () => {
     setToastMsg({
       type: 'info',
       text: `Removed "${target?.subjectCode || target?.subjectTitle || 'placement'}" from timetable. Click "Save Draft" to persist.`,
+    });
+    setTimeout(() => setToastMsg(null), 3500);
+  };
+
+  const isCrossDeptEditableSubject = (sub?: { type?: string; isPlacement?: boolean; isOpenElective?: boolean }) => {
+    if (!sub) return false;
+    return Boolean(
+      sub.isPlacement ||
+        sub.isOpenElective ||
+        sub.type === 'Placement' ||
+        sub.type === 'Open Elective'
+    );
+  };
+
+  const handleOpenEditModal = (placement: DeptPlacement & { batch?: string | null }) => {
+    if (isPublished) return;
+    setEditingPlacement(placement);
+    setEditSubjectId(placement.subjectId || placement.subjectCode || '');
+    setEditFaculty(placement.facultyName || '');
+    setEditRoom(placement.room || '');
+    setEditBatch(placement.batch ? String(placement.batch) : '');
+    setEditRoomClash(null);
+  };
+
+  const handleSaveEditedPlacement = () => {
+    if (!editingPlacement || isPublished) return;
+    if (editRoomClash) {
+      setToastMsg({
+        type: 'error',
+        text: `Cannot save changes: ${editRoomClash}`,
+      });
+      return;
+    }
+
+    const dur = editingPlacement.duration || 1;
+    if (violatesProtectedBreak(editingPlacement.startPeriod, dur)) {
+      setToastMsg({
+        type: 'error',
+        text: 'Cannot save placement: Tea break and lunch break are protected institutional periods.',
+      });
+      return;
+    }
+
+    const matchedSub =
+      availableTraySubjects.find(
+        (s) =>
+          s.id === editSubjectId ||
+          (s.courseCode && s.courseCode.trim().toUpperCase() === editSubjectId.trim().toUpperCase())
+      ) ||
+      deptSubjects.find(
+        (s) =>
+          s.id === editSubjectId ||
+          (s.courseCode && s.courseCode.trim().toUpperCase() === editSubjectId.trim().toUpperCase())
+      );
+
+    const nextSubjectId = matchedSub?.id || editingPlacement.subjectId;
+    const nextSubjectCode = matchedSub?.courseCode ?? editingPlacement.subjectCode;
+    const nextSubjectTitle = matchedSub?.courseTitle || editingPlacement.subjectTitle;
+    const nextFacultyName = editFaculty.trim() || 'Unassigned';
+
+    const allowCrossDept = isCrossDeptEditableSubject(matchedSub as any);
+    const eligibleFacPool = allowCrossDept
+      ? (crossDepartmentFaculty.length > 0 ? crossDepartmentFaculty : departmentFaculty)
+      : departmentFaculty.filter((f) => !activeDepartmentId || f.departmentId === activeDepartmentId || !f.departmentId);
+
+    if (
+      nextFacultyName !== 'Unassigned' &&
+      nextFacultyName !== editingPlacement.facultyName &&
+      !eligibleFacPool.some((f) => f.name?.trim().toLowerCase() === nextFacultyName.toLowerCase())
+    ) {
+      setToastMsg({
+        type: 'error',
+        text: `Faculty "${nextFacultyName}" is not eligible for this ${allowCrossDept ? 'Placement/Open Elective' : 'department'} subject.`,
+      });
+      return;
+    }
+
+    const allFac = [...departmentFaculty, ...crossDepartmentFaculty];
+    const matchedFac = allFac.find(
+      (f) => f.name?.trim().toLowerCase() === nextFacultyName.toLowerCase()
+    );
+    const nextBatch = editBatch.trim() ? editBatch.trim().toUpperCase() : null;
+
+    // Validate batch/section overlap against other placements on the same day/period window
+    const overlapping = placements.filter(
+      (p) =>
+        p.id !== editingPlacement.id &&
+        p.day === editingPlacement.day &&
+        Math.max(p.startPeriod, editingPlacement.startPeriod) <
+          Math.min(p.startPeriod + (p.duration || 1), editingPlacement.startPeriod + dur)
+    );
+    const normNewBatch = nextBatch || 'WHOLE_SECTION';
+    const batchConflict = overlapping.find((p) => {
+      const pBatch = String((p as any).batch || 'WHOLE_SECTION').toUpperCase();
+      return normNewBatch === 'WHOLE_SECTION' || pBatch === 'WHOLE_SECTION' || pBatch === normNewBatch;
+    });
+    if (batchConflict) {
+      setToastMsg({
+        type: 'error',
+        text: `Batch conflict on ${editingPlacement.day} Period ${editingPlacement.startPeriod} with ${batchConflict.subjectCode || batchConflict.subjectTitle}.`,
+      });
+      return;
+    }
+
+    // Validate faculty double-booking within this section timetable
+    if (nextFacultyName !== 'Unassigned') {
+      const facConflict = overlapping.find(
+        (p) => p.facultyName.trim().toLowerCase() === nextFacultyName.toLowerCase()
+      );
+      if (facConflict) {
+        setToastMsg({
+          type: 'error',
+          text: `Faculty clash: ${nextFacultyName} is already scheduled for ${facConflict.subjectCode || facConflict.subjectTitle} at this time.`,
+        });
+        return;
+      }
+    }
+
+    const isLabPlacement = Boolean(
+      (editingPlacement as any).is_lab ||
+        (editingPlacement as any).is_practical ||
+        (editingPlacement as any).labId ||
+        dur >= 2 ||
+        (matchedSub?.type || '').toLowerCase().includes('lab') ||
+        (matchedSub?.type || '').toLowerCase().includes('practical')
+    );
+    const trimmedRoom = editRoom.trim();
+    const matchedLab = isLabPlacement
+      ? labs.find((l) => l.name === trimmedRoom || l.id === trimmedRoom || (l as any).lab_code === trimmedRoom)
+      : undefined;
+    const matchedRoom = !isLabPlacement
+      ? rooms.find((r) => r.name === trimmedRoom || r.id === trimmedRoom || (r as any).room_number === trimmedRoom)
+      : undefined;
+
+    const updatedPlacement: DeptPlacement & { batch?: string | null } = {
+      ...editingPlacement,
+      subjectId: nextSubjectId,
+      subjectCode: nextSubjectCode,
+      subjectTitle: nextSubjectTitle,
+      facultyName: nextFacultyName,
+      facultyId: matchedFac?.id ?? (nextFacultyName === editingPlacement.facultyName ? editingPlacement.facultyId : undefined),
+      room: trimmedRoom || undefined,
+      roomId: !isLabPlacement
+        ? (matchedRoom?.id ?? (trimmedRoom === (editingPlacement.room || '') ? editingPlacement.roomId : undefined))
+        : undefined,
+      labId: isLabPlacement
+        ? (matchedLab?.id ?? (trimmedRoom === (editingPlacement.room || '') ? editingPlacement.labId : undefined))
+        : undefined,
+      batch: nextBatch,
+    };
+
+    isDirtyRef.current = true;
+    setPlacements((prev) =>
+      prev.map((p) => (p.id === editingPlacement.id ? updatedPlacement : p))
+    );
+    setEditingPlacement(null);
+    setToastMsg({
+      type: 'success',
+      text: `Updated ${nextSubjectCode || nextSubjectTitle} on ${editingPlacement.day} Period ${editingPlacement.startPeriod}. Click "Save Draft" to persist.`,
     });
     setTimeout(() => setToastMsg(null), 3500);
   };
@@ -913,7 +1081,22 @@ export const DeptTimetableEditor: React.FC = () => {
     return placements.filter((p) => p.day === day && p.startPeriod === period);
   };
 
+  // Presentation-only polish: when a 2-period lab occupies Periods 5-6 and Period 7 is empty,
+  // visually merge it across Periods 5-7 without altering its actual 2-period duration.
+  const isP5LabMergedToP7 = (day: (typeof DAYS)[number]) => {
+    const p5 = getPlacementsStartingAt(day, 5);
+    return (
+      p5.length > 0 &&
+      p5.every((p) => (p.duration || 1) === 2) &&
+      getPlacementsStartingAt(day, 6).length === 0 &&
+      getPlacementsStartingAt(day, 7).length === 0
+    );
+  };
+
   const isCoveredByEarlierPlacement = (day: (typeof DAYS)[number], period: number) => {
+    if (period === 7 && isP5LabMergedToP7(day)) {
+      return true;
+    }
     return placements.some(
       (p) => p.day === day && p.startPeriod < period && period < p.startPeriod + p.duration
     );
@@ -1385,6 +1568,173 @@ export const DeptTimetableEditor: React.FC = () => {
         emptyMessage="No eligible subjects added to this class timetable yet."
       />
 
+      {/* Edit Placement Modal */}
+      {editingPlacement && (() => {
+        const selectedEditSub =
+          availableTraySubjects.find(
+            (s) =>
+              s.id === editSubjectId ||
+              (s.courseCode && s.courseCode.trim().toUpperCase() === editSubjectId.trim().toUpperCase())
+          ) ||
+          deptSubjects.find(
+            (s) =>
+              s.id === editSubjectId ||
+              (s.courseCode && s.courseCode.trim().toUpperCase() === editSubjectId.trim().toUpperCase())
+          );
+        const isLabPlacement = Boolean(
+          (editingPlacement as any).is_lab ||
+            (editingPlacement as any).is_practical ||
+            (editingPlacement as any).labId ||
+            (editingPlacement.duration || 1) >= 2 ||
+            (selectedEditSub?.type || '').toLowerCase().includes('lab') ||
+            (selectedEditSub?.type || '').toLowerCase().includes('practical')
+        );
+        const allowCrossDept = isCrossDeptEditableSubject(selectedEditSub as any);
+        const eligibleFac = allowCrossDept
+          ? (crossDepartmentFaculty.length > 0 ? crossDepartmentFaculty : departmentFaculty)
+          : departmentFaculty.filter((f) => !activeDepartmentId || f.departmentId === activeDepartmentId || !f.departmentId);
+        const eligibleFacNames = Array.from(
+          new Set(eligibleFac.map((f) => f.name?.trim()).filter((n): n is string => Boolean(n)))
+        );
+
+        return (
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/50 backdrop-blur-xs animate-fade-in">
+            <div className="bg-surface rounded-card border border-border-beige shadow-crisp max-w-md w-full p-5 space-y-4">
+              <div className="flex items-center justify-between pb-3 border-b border-border-beige">
+                <div>
+                  <span className="text-[10px] font-mono uppercase tracking-wider text-ink-light">
+                    Edit Timetable Placement
+                  </span>
+                  <h4 className="font-headline font-semibold text-primary text-base">
+                    {editingPlacement.day} • Period {editingPlacement.startPeriod}
+                    {(editingPlacement.duration || 1) > 1
+                      ? `–${editingPlacement.startPeriod + (editingPlacement.duration || 1) - 1}`
+                      : ''}
+                  </h4>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setEditingPlacement(null)}
+                  className="p-1 text-ink-muted hover:text-ink rounded"
+                  aria-label="Close edit modal"
+                >
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+
+              <div className="space-y-3 text-xs">
+                {/* Subject / Course */}
+                <div>
+                  <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-muted mb-1 font-semibold">
+                    Subject / Course
+                  </label>
+                  <select
+                    value={editSubjectId}
+                    onChange={(e) => {
+                      const nextId = e.target.value;
+                      setEditSubjectId(nextId);
+                      const nextSub = availableTraySubjects.find(
+                        (s) =>
+                          s.id === nextId ||
+                          (s.courseCode && s.courseCode.trim().toUpperCase() === nextId.trim().toUpperCase())
+                      );
+                      if (nextSub?.assignedFaculty) {
+                        setEditFaculty(nextSub.assignedFaculty);
+                      }
+                    }}
+                    className="w-full px-3 py-2 text-xs bg-canvas rounded border border-border-beige text-ink font-semibold focus:outline-none focus:border-primary"
+                  >
+                    {!selectedEditSub && (
+                      <option value={editSubjectId}>
+                        {editingPlacement.subjectTitle}
+                        {editingPlacement.subjectCode ? ` (${editingPlacement.subjectCode})` : ''}
+                      </option>
+                    )}
+                    {availableTraySubjects.map((sub) => (
+                      <option key={sub.id} value={sub.id}>
+                        {sub.courseTitle}{sub.courseCode ? ` (${sub.courseCode})` : ''}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Assigned Faculty */}
+                <div>
+                  <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-muted mb-1 font-semibold">
+                    Assigned Faculty
+                  </label>
+                  <select
+                    value={editFaculty}
+                    onChange={(e) => setEditFaculty(e.target.value)}
+                    className="w-full px-3 py-2 text-xs bg-canvas rounded border border-border-beige text-ink font-semibold focus:outline-none focus:border-primary"
+                  >
+                    {editFaculty && !eligibleFacNames.includes(editFaculty) && (
+                      <option value={editFaculty}>{editFaculty}</option>
+                    )}
+                    {eligibleFacNames.map((fn) => (
+                      <option key={fn} value={fn}>
+                        {fn}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {/* Batch (shown only for Lab / Practical placements) */}
+                {isLabPlacement && (
+                  <div>
+                    <label className="block text-[10px] font-mono uppercase tracking-wider text-ink-muted mb-1 font-semibold">
+                      Lab Batch
+                    </label>
+                    <select
+                      value={editBatch}
+                      onChange={(e) => setEditBatch(e.target.value)}
+                      className="w-full px-3 py-2 text-xs bg-canvas rounded border border-border-beige text-ink font-semibold focus:outline-none focus:border-primary"
+                    >
+                      <option value="">Whole Section</option>
+                      <option value="B1">Batch B1</option>
+                      <option value="B2">Batch B2</option>
+                    </select>
+                  </div>
+                )}
+
+                {/* Laboratory / Classroom */}
+                <div>
+                  <TimetableRoomSelector
+                    value={editRoom}
+                    onChange={setEditRoom}
+                    departmentId={activeDepartmentId}
+                    isLab={isLabPlacement}
+                    day={editingPlacement.day}
+                    period={editingPlacement.startPeriod}
+                    duration={editingPlacement.duration || 1}
+                    excludeSlotId={editingPlacement.id}
+                    onClashStatusChange={(hasClash, msg) => setEditRoomClash(hasClash ? (msg || 'Room clash') : null)}
+                  />
+                </div>
+              </div>
+
+              <div className="flex justify-end gap-2 pt-3 border-t border-border-beige">
+                <button
+                  type="button"
+                  onClick={() => setEditingPlacement(null)}
+                  className="px-3.5 py-1.5 text-xs rounded border border-border-beige hover:bg-canvas-muted text-ink"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  onClick={handleSaveEditedPlacement}
+                  disabled={Boolean(editRoomClash)}
+                  className="px-4 py-1.5 text-xs font-semibold rounded bg-primary hover:bg-primary-hover text-white shadow-crisp disabled:opacity-50"
+                >
+                  Save Changes
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
+
       {/* Drop Placement Modal */}
       {pendingDrop && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-ink/50 backdrop-blur-xs animate-fade-in">
@@ -1507,7 +1857,8 @@ export const DeptTimetableEditor: React.FC = () => {
       const hasDuplicateConflict =
         cellPlacements.length > 1 &&
         (batches.includes('WHOLE_SECTION') || new Set(batches).size !== batches.length);
-      const colSpan = Math.max(...cellPlacements.map((p) => p.duration || 1));
+      const baseColSpan = Math.max(...cellPlacements.map((p) => p.duration || 1));
+      const colSpan = period === 5 && isP5LabMergedToP7(day) ? 3 : baseColSpan;
 
       return (
         <td
@@ -1560,17 +1911,35 @@ export const DeptTimetableEditor: React.FC = () => {
                       )}
                     </span>
                     {!isPublished && (
-                      <button
-                        type="button"
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          handleDeletePlacement(placement.id);
-                        }}
-                        className={`opacity-0 group-hover:opacity-100 p-0.5 text-neutral-400 hover:text-rose-600 rounded transition-opacity ${isMultiPeriod ? 'absolute right-0 top-0' : ''}`}
-                        title="Remove placement"
+                      <div
+                        className={`flex items-center gap-0.5 ${isMultiPeriod ? 'absolute right-0 top-0' : ''}`}
+                        onMouseDown={(e) => e.stopPropagation()}
                       >
-                        <Trash2 className="w-3 h-3" />
-                      </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleOpenEditModal(placement);
+                          }}
+                          className="p-0.5 text-neutral-500 hover:text-[#4A1525] rounded transition-colors"
+                          title="Edit placement"
+                          aria-label="Edit placement"
+                        >
+                          <Pencil className="w-3 h-3" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            handleDeletePlacement(placement.id);
+                          }}
+                          className="opacity-70 group-hover:opacity-100 p-0.5 text-neutral-400 hover:text-rose-600 rounded transition-opacity"
+                          title="Remove placement"
+                          aria-label="Remove placement"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      </div>
                     )}
                   </div>
 
