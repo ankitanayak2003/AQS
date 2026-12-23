@@ -16,6 +16,7 @@ from app.models.entities import (
     Timetable,
 )
 from app.schemas.entities import TimetableValidationResponse
+from app.core.facility_groups import get_physical_facility_key
 
 
 def _is_shared_common_event(slot_a: TimetableSlot, slot_b: TimetableSlot) -> bool:
@@ -91,9 +92,17 @@ class ScheduleValidationEngine:
                     for ex_fid in ex_team:
                         faculty_schedule[(ex_fid, ex_slot.day, ex_occ_p)].append(ex_slot)
                     if ex_slot.room_id:
-                        room_schedule[(ex_slot.room_id, ex_slot.day, ex_occ_p)].append(ex_slot)
+                        ex_r_key = get_physical_facility_key(
+                            ex_slot.room_id, labs_by_id=labs_map, rooms_by_id=rooms_map
+                        )
+                        room_schedule[(ex_r_key, ex_slot.day, ex_occ_p)].append(ex_slot)
+                        if ex_r_key.startswith("SHARED_LAB_"):
+                            lab_schedule[(ex_r_key, ex_slot.day, ex_occ_p)].append(ex_slot)
                     if ex_slot.lab_id:
-                        lab_schedule[(ex_slot.lab_id, ex_slot.day, ex_occ_p)].append(ex_slot)
+                        ex_l_key = get_physical_facility_key(
+                            ex_slot.lab_id, labs_by_id=labs_map, rooms_by_id=rooms_map
+                        )
+                        lab_schedule[(ex_l_key, ex_slot.day, ex_occ_p)].append(ex_slot)
 
         # 2. Process all current timetable slots
         for slot in slots:
@@ -192,7 +201,10 @@ class ScheduleValidationEngine:
 
                 # Check Classroom Double-Booking
                 if slot.room_id:
-                    r_key = (slot.room_id, slot.day, current_p)
+                    phys_room_key = get_physical_facility_key(
+                        slot.room_id, labs_by_id=labs_map, rooms_by_id=rooms_map
+                    )
+                    r_key = (phys_room_key, slot.day, current_p)
                     existing_r = room_schedule[r_key]
                     conflicting_r = [ex for ex in existing_r if not _is_shared_common_event(slot, ex)]
                     if conflicting_r:
@@ -209,7 +221,10 @@ class ScheduleValidationEngine:
 
                 # Check Laboratory Double-Booking & Suitability
                 if slot.lab_id:
-                    l_key = (slot.lab_id, slot.day, current_p)
+                    phys_lab_key = get_physical_facility_key(
+                        slot.lab_id, labs_by_id=labs_map, rooms_by_id=rooms_map
+                    )
+                    l_key = (phys_lab_key, slot.day, current_p)
                     existing_l = lab_schedule[l_key]
                     if existing_l:
                         lb_name = lb.name if lb else slot.lab_id
