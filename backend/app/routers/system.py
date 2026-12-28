@@ -7,6 +7,7 @@ from typing import Dict, Any
 import importlib.util
 from fastapi import APIRouter, Depends, status
 from app.core.config import settings
+from app.core.cache import cache_manager
 from app.core.dependencies import require_coordinator_or_admin, require_admin_only, AuthContext
 from app.schemas.entities import ExcelImportRequest, ImportSummaryReport
 from app.services.excel_importer import excel_importer
@@ -34,6 +35,8 @@ async def get_system_info():
                 and str(settings.GEMINI_API_KEY).strip()
                 and importlib.util.find_spec("google.genai") is not None
             ),
+            "realtime_mode": "polling" if settings.is_serverless else "sse",
+            "distributed_lock_available": bool(cache_manager.is_redis_active),
         },
         "supported_roles": [
             "Dean",

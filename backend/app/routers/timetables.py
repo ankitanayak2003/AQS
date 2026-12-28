@@ -69,7 +69,7 @@ from app.services.constraint_manager import constraint_manager
 from app.core.firebase import firebase_manager
 from app.core.realtime import realtime_broadcaster
 from app.core.config import settings
-from app.core.cache import cache_manager
+from app.core.cache import cache_manager, DistributedLockUnavailableError
 from app.core.exceptions import (
     ConcurrencyConflictError,
     DuplicateEntityError,
@@ -1049,10 +1049,105 @@ async def generate_timetable(
 
     t_retrieval_done = time.perf_counter()
 
-    locked_slots: List[Dict[str, Any]] = [
-        s
-        for s in all_institution_slots
-        if s.get("timetable_id") == target_tt_id and (s.get("is_locked") is True or s.get("is_fixed") is True)
+    def _is_mmm_slot(s: Dict[str, Any]) -> bool:
+        sid = str(s.get("subject_id") or "").strip().lower()
+        scode = str(s.get("subject_code") or "").strip().upper()
+        sname = str(s.get("subject_name") or "").strip().upper()
+        return sid in ("inst_mmm", "mmm") or scode == "MMM" or "MENTOR MENTEE" in sname
+
+    def _is_nss_slot(s: Dict[str, Any]) -> bool:
+        sid = str(s.get("subject_id") or "").strip().lower()
+        scode = str(s.get("subject_code") or "").strip().upper()
+        sname = str(s.get("subject_name") or "").strip().upper()
+        stype = str(s.get("session_type") or "").strip().upper()
+        return (
+            stype == "NSS"
+            or sid in ("inst_nss", "nss")
+            or scode == "NSS"
+            or "NATIONAL SERVICE SCHEME" in sname
+        )
+
+    target_existing_slots = [
+        s for s in all_institution_slots if s.get("timetable_id") == target_tt_id
+    ]
+    locked_slots: List[Dict[str, Any]] = []
+    seen_lock_ids: Set[str] = set()
+    has_existing_mmm = False
+    has_existing_nss = False
+    for s in target_existing_slots:
+        s_is_mmm = _is_mmm_slot(s)
+        s_is_nss = _is_nss_slot(s)
+        if s_is_mmm:
+            has_existing_mmm = True
+        if s_is_nss:
+            has_existing_nss = True
+        if s.get("is_locked") is True or s.get("is_fixed") is True or s_is_mmm or s_is_nss:
+            sid_key = str(s.get("id") or f"{s.get('day')}_{s.get('slot_number')}_{s.get('subject_id')}")
+            if sid_key not in seen_lock_ids:
+                seen_lock_ids.add(sid_key)
+                locked_slots.append(s)
+
+    if not has_existing_mmm:
+        locked_slots.append({
+            "id": f"slot_{target_tt_id}_sat_p4_mmm",
+            "timetable_id": target_tt_id,
+            "day": "SATURDAY",
+            "slot_number": 4,
+            "period": 4,
+            "start_time": "12:05",
+            "end_time": "13:00",
+            "duration_slots": 1,
+            "session_duration_slots": 1,
+            "subject_id": "inst_mmm",
+            "subject_code": "MMM",
+            "subject_name": "MMM – Mentor Mentee Meeting",
+            "faculty_id": "fac_unassigned",
+            "co_faculty_ids": [],
+            "faculty_name": "Class Mentor",
+            "room_id": None,
+            "lab_id": None,
+            "is_lab": False,
+            "is_tutorial": False,
+            "session_type": "INSTITUTIONAL",
+            "is_locked": False,
+            "locked_by": "institutional_recurring_default",
+            "lock_reason": "Institution-wide recurring MMM (Saturday Period 4)",
+            "allocation_notes": "Institution-wide recurring MMM – Mentor Mentee Meeting",
+        })
+
+    if not has_existing_nss:
+        locked_slots.append({
+            "id": f"slot_{target_tt_id}_tue_p6_nss",
+            "timetable_id": target_tt_id,
+            "day": "TUESDAY",
+            "slot_number": 6,
+            "period": 6,
+            "start_time": "15:00",
+            "end_time": "16:45",
+            "duration_slots": 2,
+            "session_duration_slots": 2,
+            "subject_id": "inst_nss",
+            "subject_code": "NSS",
+            "subject_name": "NSS – National Service Scheme",
+            "faculty_id": "fac_unassigned",
+            "co_faculty_ids": [],
+            "faculty_name": "NSS Coordinator",
+            "room_id": fixed_clr.get("classroom_id"),
+            "room_name": fixed_clr.get("classroom_name"),
+            "lab_id": None,
+            "is_lab": False,
+            "is_tutorial": False,
+            "session_type": "NSS",
+            "is_locked": False,
+            "locked_by": "institutional_recurring_default",
+            "lock_reason": "Institution-wide recurring NSS (Tuesday Periods 6–7)",
+            "allocation_notes": "Institution-wide recurring NSS – National Service Scheme",
+        })
+
+    # Keep non-NSS common events (e.g. Placement) while ensuring NSS is always governed by Tuesday P6-P7
+    normalized_common_events = [
+        ev for ev in (normalized_common_events or [])
+        if str(ev.get("event_type") or "").strip().upper() != "NSS"
     ]
 
     # 6. Build Institution-wide Busy Masks across all departments and Basic Science
@@ -1089,7 +1184,15 @@ async def generate_timetable(
         for s in all_institution_slots
     )
     if needs_inst_faculty_lookup:
-        inst_faculty_docs = await faculty_repository.list_all_paginated()
+        inst_fac_key = cache_manager.key_sched(db_scope, "faculty", epochs["faculty"], "all:inst")
+        inst_faculty_docs = await cache_manager.get(inst_fac_key) if use_redis else None
+        if inst_faculty_docs is None:
+            inst_faculty_docs = await faculty_repository.list_all_paginated()
+            firestore_reads += 1
+            if use_redis:
+                await cache_manager.set(inst_fac_key, inst_faculty_docs, ttl_seconds=settings.CACHE_TTL_FACULTY)
+        else:
+            cache_hits += 1
         for fdoc in inst_faculty_docs:
             fid = fdoc.get("id")
             norm_fname = _norm_label(fdoc.get("name"))
@@ -1109,6 +1212,9 @@ async def generate_timetable(
             norm_l = _norm_label(l_label)
             if norm_l and lb.id:
                 lab_ids_by_norm_name.setdefault(norm_l, set()).add(lb.id)
+
+    labs_by_id_map = {lb.id: lb for lb in labs_list if lb.id}
+    rooms_by_id_map = {r.id: r for r in rooms_list if r.id}
 
     unresolved_legacy_resources: List[Dict[str, Any]] = []
     _ignored_fac_names = {"", "unassigned", "faculty member", "assigned faculty", "institutional staff"}
@@ -1244,7 +1350,7 @@ async def generate_timetable(
                 if s_room:
                     external_rooms_busy[(s_room, s_day, occupied_p)] = True
                     phys_room = get_physical_facility_key(
-                        s_room, labs_by_id=raw_lab_by_id, rooms_by_id=raw_room_by_id
+                        s_room, labs_by_id=labs_by_id_map, rooms_by_id=rooms_by_id_map
                     )
                     if phys_room != s_room:
                         external_rooms_busy[(phys_room, s_day, occupied_p)] = True
@@ -1252,7 +1358,7 @@ async def generate_timetable(
                 if s_lab:
                     external_labs_busy[(s_lab, s_day, occupied_p)] = True
                     phys_lab = get_physical_facility_key(
-                        s_lab, labs_by_id=raw_lab_by_id, rooms_by_id=raw_room_by_id
+                        s_lab, labs_by_id=labs_by_id_map, rooms_by_id=rooms_by_id_map
                     )
                     if phys_lab != s_lab:
                         external_labs_busy[(phys_lab, s_day, occupied_p)] = True
@@ -1377,179 +1483,215 @@ async def generate_timetable(
     )
 
     # 8. Run Centralized Google OR-Tools CP-SAT Solver off the asyncio event loop
-    t_solve_start = time.perf_counter()
-    response = await asyncio.to_thread(
-        timetable_solver.solve,
-        request=request,
-        subjects=subject_models,
-        allotments=allotments,
-        faculty_profiles=fac_profiles_map,
-        rooms=rooms_list,
-        labs=labs_list,
-        institutional_locked_slots=locked_slots,
-        external_faculty_busy=external_faculty_busy,
-        external_rooms_busy=external_rooms_busy,
-        external_labs_busy=external_labs_busy,
-        faculty_preferences=frozen_prefs_dicts,
-        fixed_classroom=fixed_room,
-        soft_constraints=active_constraints,
-        institutional_duties=duties,
-        common_events=normalized_common_events,
-        external_four_credit_faculty=external_four_credit_faculty,
+    gen_lock_token: Optional[str] = None
+    lock_ttl = max(
+        int(settings.GENERATION_LOCK_TTL_SECONDS or 180),
+        int(float(request.max_solve_time_seconds or 15.0) + 120),
     )
-    t_solve_end = time.perf_counter()
-
-    if response.diagnostics is None:
-        response.diagnostics = {}
-    response.diagnostics["dry_run"] = request.dry_run
-    response.diagnostics["preference_snapshot"] = pref_snapshot_meta
-    if unmapped_section_warning:
-        response.diagnostics["unmapped_section_warning"] = unmapped_section_warning
-    perf_stats: Dict[str, Any] = {
-        "retrieval_ms": round((t_retrieval_done - t_req_start) * 1000.0, 2),
-        "preprocessing_ms": round((t_solve_start - t_retrieval_done) * 1000.0, 2),
-        "solver_total_ms": round((t_solve_end - t_solve_start) * 1000.0, 2),
-        "persistence_ms": 0.0,
-        "workload_recalc_ms": 0.0,
-        "total_generation_ms": round((t_solve_end - t_req_start) * 1000.0, 2) if request.dry_run else None,
-        "cache_hits": cache_hits,
-        "cache_misses": cache_misses,
-        "cache_hit_ratio_percent": round((cache_hits / max(1, cache_hits + cache_misses)) * 100.0, 2),
-        "firestore_reads": firestore_reads,
-        "redis_active": bool(use_redis and cache_manager.is_redis_active),
-    }
-    response.diagnostics["performance"] = perf_stats
-
-    # Strictly honor dry_run=True: ZERO Firestore writes, ZERO cache invalidations, ZERO broadcasts
-    if request.dry_run:
-        return response
-
-    # 9. Batched Persistence as DRAFT if solve succeeded
-    if (
-        response.status in ("OPTIMAL", "FEASIBLE")
-        and response.diagnostics.get("is_valid", False)
-        and response.scheduled_session_count > 0
-    ):
-        tt_id = response.timetable_id
-        existing_tt = inst_tt_map.get(tt_id) or await timetable_repository.get_by_id(tt_id)
-        if not response.is_complete and existing_tt:
-            response.diagnostics["persistence_skipped"] = (
-                "Existing timetable placements were preserved; incremental partial retry "
-                "is not enabled."
-            )
-            response.generation_diagnostics["persistence_skipped"] = True
-            response.validation_messages.append(
-                "Partial result was returned without persistence because an existing timetable "
-                "was preserved."
-            )
-            return response
-
-        tt_data = {
-            "id": tt_id,
-            "academic_year": request.academic_year,
-            "semester_type": target_sem_type.value,
-            "department_id": request.department_id,
-            "semester": request.semester,
-            "section": clean_sec,
-            "status": TimetableStatus.DRAFT.value,
-            "generation_status": "GENERATED" if response.is_complete else "PARTIAL",
-            "fixed_classroom_id": fixed_clr["classroom_id"],
-            "solver_diagnostics": response.diagnostics,
-            "generation_diagnostics": response.generation_diagnostics,
-            "is_complete": response.is_complete,
-            "required_session_count": response.required_session_count,
-            "scheduled_session_count": response.scheduled_session_count,
-            "unscheduled_session_count": response.unscheduled_session_count,
-            "required_hours": response.required_hours,
-            "scheduled_hours": response.scheduled_hours,
-            "unscheduled_sessions": response.unscheduled_sessions,
-            "unscheduled_reasons": response.unscheduled_reasons,
-            "solver_status": response.solver_status,
-            "preference_snapshot": pref_snapshot_meta,
-        }
-        slot_payloads = []
-        for slot in response.slots:
-            slot_payload = dict(slot)
-            slot_payload.setdefault("is_locked", False)
-            slot_payloads.append(slot_payload)
-        tt_data["schedule_state_fingerprint"] = schedule_state_fingerprint(slot_payloads)
-        t_persist_start = time.perf_counter()
+    if not request.dry_run:
         try:
-            await timetable_repository.save_generated_schedule(
-                tt_data,
-                slot_payloads,
-                is_complete=response.is_complete,
+            gen_lock_token = await cache_manager.acquire_generation_lock(
+                target_tt_id, ttl_seconds=lock_ttl
             )
-        except (asyncio.TimeoutError, TimeoutError) as exc:
+        except DistributedLockUnavailableError as exc:
             raise HTTPException(
-                status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
                 detail=(
-                    f"Timed out waiting for Firestore to save timetable '{tt_id}'. "
-                    "The final persistence outcome is unknown and the save may still complete on the server; "
-                    "please refresh and check the existing timetable before retrying generation."
+                    "Timetable generation is temporarily unavailable because the distributed "
+                    "lock service (Redis) is not configured or reachable in serverless mode."
                 ),
             ) from exc
-        except (ConcurrencyConflictError, DuplicateEntityError, RelationshipValidationError) as exc:
+        if not gen_lock_token:
             raise HTTPException(
                 status_code=status.HTTP_409_CONFLICT,
-                detail=f"Generated timetable was not persisted because the schedule changed concurrently or is protected: {exc}",
-            ) from exc
-        persistence_ms = round((time.perf_counter() - t_persist_start) * 1000.0, 2)
-        perf_stats["persistence_ms"] = persistence_ms
-        logger.info("Timetable persistence finished: timetable_id=%s persistence_ms=%.2f", tt_id, persistence_ms)
+                detail=(
+                    f"Timetable generation is already in progress for '{target_tt_id}'. "
+                    "Please wait for the active generation to finish before retrying."
+                ),
+            )
 
-        assigned_faculty_set = set()
-        for s in response.slots:
-            if s.get("faculty_id"):
-                assigned_faculty_set.add(s["faculty_id"])
-            for cf in s.get("co_faculty_ids") or []:
-                if cf:
-                    assigned_faculty_set.add(cf)
-
-        valid_wl_facs = sorted(fid for fid in assigned_faculty_set if not fid.startswith("fac_firstyear_provisional"))
-        t_wl_start = time.perf_counter()
-        if valid_wl_facs:
-            sem_tt_ids = {
-                t["id"] for t in all_institution_tts
-                if t.get("id") and t.get("id") != tt_id and t.get("semester") == request.semester
+    try:
+        t_solve_start = time.perf_counter()
+        response = await asyncio.to_thread(
+            timetable_solver.solve,
+            request=request,
+            subjects=subject_models,
+            allotments=allotments,
+            faculty_profiles=fac_profiles_map,
+            rooms=rooms_list,
+            labs=labs_list,
+            institutional_locked_slots=locked_slots,
+            external_faculty_busy=external_faculty_busy,
+            external_rooms_busy=external_rooms_busy,
+            external_labs_busy=external_labs_busy,
+            faculty_preferences=frozen_prefs_dicts,
+            fixed_classroom=fixed_room,
+            soft_constraints=active_constraints,
+            institutional_duties=duties,
+            common_events=normalized_common_events,
+            external_four_credit_faculty=external_four_credit_faculty,
+        )
+        t_solve_end = time.perf_counter()
+    
+        if response.diagnostics is None:
+            response.diagnostics = {}
+        response.diagnostics["dry_run"] = request.dry_run
+        response.diagnostics["preference_snapshot"] = pref_snapshot_meta
+        if unmapped_section_warning:
+            response.diagnostics["unmapped_section_warning"] = unmapped_section_warning
+        perf_stats: Dict[str, Any] = {
+            "retrieval_ms": round((t_retrieval_done - t_req_start) * 1000.0, 2),
+            "preprocessing_ms": round((t_solve_start - t_retrieval_done) * 1000.0, 2),
+            "solver_total_ms": round((t_solve_end - t_solve_start) * 1000.0, 2),
+            "persistence_ms": 0.0,
+            "workload_recalc_ms": 0.0,
+            "total_generation_ms": round((t_solve_end - t_req_start) * 1000.0, 2) if request.dry_run else None,
+            "cache_hits": cache_hits,
+            "cache_misses": cache_misses,
+            "cache_hit_ratio_percent": round((cache_hits / max(1, cache_hits + cache_misses)) * 100.0, 2),
+            "firestore_reads": firestore_reads,
+            "redis_active": bool(use_redis and cache_manager.is_redis_active),
+        }
+        response.diagnostics["performance"] = perf_stats
+    
+        # Strictly honor dry_run=True: ZERO Firestore writes, ZERO cache invalidations, ZERO broadcasts
+        if request.dry_run:
+            return response
+    
+        # 9. Batched Persistence as DRAFT if solve succeeded
+        if (
+            response.status in ("OPTIMAL", "FEASIBLE")
+            and response.diagnostics.get("is_valid", False)
+            and response.scheduled_session_count > 0
+        ):
+            tt_id = response.timetable_id
+            existing_tt = inst_tt_map.get(tt_id) or await timetable_repository.get_by_id(tt_id)
+            if not response.is_complete and existing_tt:
+                response.diagnostics["persistence_skipped"] = (
+                    "Existing timetable placements were preserved; incremental partial retry "
+                    "is not enabled."
+                )
+                response.generation_diagnostics["persistence_skipped"] = True
+                response.validation_messages.append(
+                    "Partial result was returned without persistence because an existing timetable "
+                    "was preserved."
+                )
+                return response
+    
+            tt_data = {
+                "id": tt_id,
+                "academic_year": request.academic_year,
+                "semester_type": target_sem_type.value,
+                "department_id": request.department_id,
+                "semester": request.semester,
+                "section": clean_sec,
+                "status": TimetableStatus.DRAFT.value,
+                "generation_status": "GENERATED" if response.is_complete else "PARTIAL",
+                "fixed_classroom_id": fixed_clr["classroom_id"],
+                "solver_diagnostics": response.diagnostics,
+                "generation_diagnostics": response.generation_diagnostics,
+                "is_complete": response.is_complete,
+                "required_session_count": response.required_session_count,
+                "scheduled_session_count": response.scheduled_session_count,
+                "unscheduled_session_count": response.unscheduled_session_count,
+                "required_hours": response.required_hours,
+                "scheduled_hours": response.scheduled_hours,
+                "unscheduled_sessions": response.unscheduled_sessions,
+                "unscheduled_reasons": response.unscheduled_reasons,
+                "solver_status": response.solver_status,
+                "preference_snapshot": pref_snapshot_meta,
             }
-            sem_slots = [s for s in all_institution_slots if s.get("timetable_id") in sem_tt_ids]
-            sem_slots.extend(response.slots)
+            slot_payloads = []
+            for slot in response.slots:
+                slot_payload = dict(slot)
+                slot_payload.setdefault("is_locked", False)
+                slot_payloads.append(slot_payload)
+            tt_data["schedule_state_fingerprint"] = schedule_state_fingerprint(slot_payloads)
+            t_persist_start = time.perf_counter()
             try:
-                await workload_service.recalculate_and_persist_batch_from_context(
-                    faculty_ids=valid_wl_facs,
-                    academic_year=request.academic_year,
-                    semester=request.semester,
-                    faculty_profiles=raw_fac_by_id,
-                    semester_slots=sem_slots,
-                    semester_allotments=all_allots,
-                    active_duties=duties,
-                    default_department_id=request.department_id,
+                await timetable_repository.save_generated_schedule(
+                    tt_data,
+                    slot_payloads,
+                    is_complete=response.is_complete,
                 )
             except (asyncio.TimeoutError, TimeoutError) as exc:
                 raise HTTPException(
                     status_code=status.HTTP_504_GATEWAY_TIMEOUT,
                     detail=(
-                        f"Timetable '{tt_id}' was saved, but workload recalculation timed out waiting for Firestore. "
-                        "The final workload update outcome is unknown; please refresh and check before retrying."
+                        f"Timed out waiting for Firestore to save timetable '{tt_id}'. "
+                        "The final persistence outcome is unknown and the save may still complete on the server; "
+                        "please refresh and check the existing timetable before retrying generation."
                     ),
                 ) from exc
-        workload_recalc_ms = round((time.perf_counter() - t_wl_start) * 1000.0, 2)
-        perf_stats["workload_recalc_ms"] = workload_recalc_ms
-        perf_stats["total_generation_ms"] = round((time.perf_counter() - t_req_start) * 1000.0, 2)
-        logger.info(
-            "Generation completed: timetable_id=%s workload_recalc_ms=%.2f total_generation_ms=%.2f",
-            tt_id, workload_recalc_ms, perf_stats["total_generation_ms"],
-        )
-
-        await cache_manager.invalidate_timetable(tt_id, request.department_id)
-        realtime_broadcaster.broadcast(
-            "TIMETABLE_SAVED",
-            tt_id,
-            {"timetable_id": tt_id, "department_id": request.department_id},
-        )
-
-    return response
+            except (ConcurrencyConflictError, DuplicateEntityError, RelationshipValidationError) as exc:
+                raise HTTPException(
+                    status_code=status.HTTP_409_CONFLICT,
+                    detail=f"Generated timetable was not persisted because the schedule changed concurrently or is protected: {exc}",
+                ) from exc
+            persistence_ms = round((time.perf_counter() - t_persist_start) * 1000.0, 2)
+            perf_stats["persistence_ms"] = persistence_ms
+            logger.info("Timetable persistence finished: timetable_id=%s persistence_ms=%.2f", tt_id, persistence_ms)
+    
+            assigned_faculty_set = set()
+            for s in response.slots:
+                if s.get("faculty_id"):
+                    assigned_faculty_set.add(s["faculty_id"])
+                for cf in s.get("co_faculty_ids") or []:
+                    if cf:
+                        assigned_faculty_set.add(cf)
+    
+            valid_wl_facs = sorted(fid for fid in assigned_faculty_set if not fid.startswith("fac_firstyear_provisional"))
+            t_wl_start = time.perf_counter()
+            if valid_wl_facs:
+                sem_tt_ids = {
+                    t["id"] for t in all_institution_tts
+                    if t.get("id") and t.get("id") != tt_id and t.get("semester") == request.semester
+                }
+                sem_slots = [s for s in all_institution_slots if s.get("timetable_id") in sem_tt_ids]
+                sem_slots.extend(response.slots)
+                try:
+                    await workload_service.recalculate_and_persist_batch_from_context(
+                        faculty_ids=valid_wl_facs,
+                        academic_year=request.academic_year,
+                        semester=request.semester,
+                        faculty_profiles=raw_fac_by_id,
+                        semester_slots=sem_slots,
+                        semester_allotments=all_allots,
+                        active_duties=duties,
+                        default_department_id=request.department_id,
+                    )
+                except (asyncio.TimeoutError, TimeoutError) as exc:
+                    raise HTTPException(
+                        status_code=status.HTTP_504_GATEWAY_TIMEOUT,
+                        detail=(
+                            f"Timetable '{tt_id}' was saved, but workload recalculation timed out waiting for Firestore. "
+                            "The final workload update outcome is unknown; please refresh and check before retrying."
+                        ),
+                    ) from exc
+            workload_recalc_ms = round((time.perf_counter() - t_wl_start) * 1000.0, 2)
+            perf_stats["workload_recalc_ms"] = workload_recalc_ms
+            perf_stats["total_generation_ms"] = round((time.perf_counter() - t_req_start) * 1000.0, 2)
+            logger.info(
+                "Generation completed: timetable_id=%s workload_recalc_ms=%.2f total_generation_ms=%.2f",
+                tt_id, workload_recalc_ms, perf_stats["total_generation_ms"],
+            )
+    
+            await cache_manager.invalidate_timetable(tt_id, request.department_id)
+            realtime_broadcaster.broadcast(
+                "TIMETABLE_SAVED",
+                tt_id,
+                {"timetable_id": tt_id, "department_id": request.department_id},
+            )
+    
+        return response
+    finally:
+        if gen_lock_token:
+            try:
+                await asyncio.shield(
+                    cache_manager.release_generation_lock(target_tt_id, gen_lock_token)
+                )
+            except BaseException as exc:
+                logger.warning("Failed to release generation lock for '%s': %s", target_tt_id, str(exc))
 
 
 @router.post("/{timetable_id}/validate", response_model=TimetableValidationResponse)

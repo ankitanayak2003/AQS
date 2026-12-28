@@ -6,7 +6,8 @@ Streams live database mutation notifications to connected clients via SSE.
 import re
 from typing import Optional
 from fastapi import APIRouter, Depends, Query, Header, HTTPException, status
-from fastapi.responses import StreamingResponse
+from fastapi.responses import StreamingResponse, JSONResponse
+from app.core.config import settings
 from app.core.realtime import realtime_broadcaster
 from app.core.dependencies import (
     get_current_user_context,
@@ -44,6 +45,17 @@ async def realtime_event_stream(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Authentication required to connect to real-time event stream.",
             headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    if settings.is_serverless:
+        return JSONResponse(
+            status_code=status.HTTP_200_OK,
+            content={
+                "mode": "polling",
+                "poll_interval_ms": 30000,
+                "message": "SSE streaming is disabled in serverless mode; using bounded polling fallback.",
+            },
+            headers={"Cache-Control": "no-store"},
         )
 
     return StreamingResponse(
