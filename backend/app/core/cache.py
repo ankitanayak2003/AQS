@@ -19,6 +19,7 @@ import fnmatch
 import json
 import logging
 import time
+import uuid
 from datetime import date, datetime
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 from urllib.parse import urlparse
@@ -26,6 +27,10 @@ from urllib.parse import urlparse
 from app.core.config import settings
 
 logger = logging.getLogger("aqs.cache")
+
+
+class DistributedLockUnavailableError(RuntimeError):
+    """Raised when serverless distributed locking is required but Redis is unavailable."""
 
 
 def json_serializer(obj: Any) -> Any:
@@ -200,6 +205,7 @@ class CacheManager:
         self._memory_cache = InMemoryFallbackCache()
         self._metrics = CacheMetrics()
         self._singleflight_locks: Dict[str, asyncio.Lock] = {}
+        self._mem_gen_locks: Dict[str, tuple[str, float]] = {}
         self._sched_epochs: Dict[str, int] = {}
 
     @property
@@ -240,22 +246,24 @@ class CacheManager:
             parsed = urlparse(settings.REDIS_URL)
             host = parsed.hostname or "127.0.0.1"
             port = parsed.port or 6379
+            is_local = host in ("127.0.0.1", "localhost", "::1")
 
-            probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-            probe.settimeout(min(0.4, settings.REDIS_SOCKET_TIMEOUT))
-            err = probe.connect_ex((host, port))
-            probe.close()
-            if err != 0:
-                self._is_redis_ready = False
-                self._redis_client = None
-                self._metrics.record_fallback()
-                logger.info(
-                    "Redis at %s:%d unreachable (code %d). Degraded to in-memory fallback cache.",
-                    host,
-                    port,
-                    err,
-                )
-                return
+            if is_local:
+                probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+                probe.settimeout(min(0.4, settings.REDIS_SOCKET_TIMEOUT))
+                err = probe.connect_ex((host, port))
+                probe.close()
+                if err != 0:
+                    self._is_redis_ready = False
+                    self._redis_client = None
+                    self._metrics.record_fallback()
+                    logger.info(
+                        "Redis at %s:%d unreachable (code %d). Degraded to in-memory fallback cache.",
+                        host,
+                        port,
+                        err,
+                    )
+                    return
 
             import redis.asyncio as aioredis
             self._pool = aioredis.ConnectionPool.from_url(
@@ -1000,6 +1008,102 @@ class CacheManager:
                 self._metrics.record_error()
                 logger.debug("Could not fetch Redis memory info: %s", str(exc))
         return data
+
+    async def acquire_generation_lock(
+        self, timetable_id: str, ttl_seconds: Optional[int] = None
+    ) -> Optional[str]:
+        """
+        Acquires a generation lock for one timetable scope.
+        - Uses atomic Redis SET NX EX when Redis is active (required in serverless mode).
+        - In serverless mode, NEVER falls back to process-local memory; raises
+          DistributedLockUnavailableError if Redis is disabled or unreachable.
+        - On localhost (non-serverless) when Redis is disabled/unreachable, uses a
+          process-local TTL lock dictionary (_mem_gen_locks).
+        Returns the owner lock token on success, or None if already locked.
+        """
+        effective_ttl = max(30, int(ttl_seconds or settings.GENERATION_LOCK_TTL_SECONDS or 180))
+        token = uuid.uuid4().hex
+        lock_key = f"aqs:genlock:{timetable_id}"
+        await self._maybe_recover_connection()
+        if self.is_redis_active and self._redis_client is not None:
+            try:
+                acquired = await self._redis_client.set(
+                    lock_key, token, nx=True, ex=effective_ttl
+                )
+                return token if acquired else None
+            except Exception as exc:
+                self._metrics.record_error()
+                if settings.is_serverless:
+                    raise DistributedLockUnavailableError(
+                        "Distributed generation lock unavailable: Redis connection failed in serverless mode."
+                    ) from exc
+                logger.warning(
+                    "Redis generation lock failed on localhost, using process-local lock: %s",
+                    str(exc),
+                )
+        elif settings.is_serverless:
+            raise DistributedLockUnavailableError(
+                "Distributed generation lock unavailable: managed Redis is required in serverless mode."
+            )
+
+        now = time.monotonic()
+        expired = [k for k, (_, exp) in self._mem_gen_locks.items() if exp <= now]
+        for k in expired:
+            self._mem_gen_locks.pop(k, None)
+        if timetable_id in self._mem_gen_locks:
+            return None
+        self._mem_gen_locks[timetable_id] = (token, now + effective_ttl)
+        return token
+
+    async def renew_generation_lock(
+        self, timetable_id: str, token: Optional[str], ttl_seconds: Optional[int] = None
+    ) -> bool:
+        """Renews lock TTL only if the caller still owns the lock token."""
+        if not token:
+            return False
+        effective_ttl = max(30, int(ttl_seconds or settings.GENERATION_LOCK_TTL_SECONDS or 180))
+        lock_key = f"aqs:genlock:{timetable_id}"
+        if self.is_redis_active and self._redis_client is not None:
+            try:
+                lua = (
+                    "if redis.call('get', KEYS[1]) == ARGV[1] then "
+                    "return redis.call('expire', KEYS[1], tonumber(ARGV[2])) else return 0 end"
+                )
+                res = await self._redis_client.eval(lua, 1, lock_key, token, str(effective_ttl))
+                return bool(res)
+            except Exception as exc:
+                self._metrics.record_error()
+                logger.debug("Redis generation lock renew error: %s", str(exc))
+                return False
+
+        cur = self._mem_gen_locks.get(timetable_id)
+        if cur and cur[0] == token and cur[1] > time.monotonic():
+            self._mem_gen_locks[timetable_id] = (token, time.monotonic() + effective_ttl)
+            return True
+        return False
+
+    async def release_generation_lock(
+        self, timetable_id: str, token: Optional[str]
+    ) -> None:
+        """Releases a generation lock only if owned by the caller's token."""
+        if not token:
+            return
+        lock_key = f"aqs:genlock:{timetable_id}"
+        if self.is_redis_active and self._redis_client is not None:
+            try:
+                lua = (
+                    "if redis.call('get', KEYS[1]) == ARGV[1] then "
+                    "return redis.call('del', KEYS[1]) else return 0 end"
+                )
+                await self._redis_client.eval(lua, 1, lock_key, token)
+                return
+            except Exception as exc:
+                self._metrics.record_error()
+                logger.debug("Redis generation lock release error: %s", str(exc))
+
+        cur = self._mem_gen_locks.get(timetable_id)
+        if cur and cur[0] == token:
+            self._mem_gen_locks.pop(timetable_id, None)
 
 
 # Global singleton instance
