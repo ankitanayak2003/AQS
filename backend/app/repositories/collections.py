@@ -7,6 +7,7 @@ safe batched cascading deletion, and server-derived workload calculations.
 from typing import List, Dict, Any, Optional, Tuple
 import asyncio
 import inspect
+import re
 import uuid
 from app.repositories.base import BaseFirestoreRepository
 from app.core.exceptions import (
@@ -617,15 +618,48 @@ class TimetableRepository(BaseFirestoreRepository):
         tt_col = self._get_collection_ref()
         slot_col = self.slot_repo._get_collection_ref() if self.slot_repo else db.collection("timetableSlots")
 
-        # 1. Enforce First Year rule: First Year must have NO engineering department ID
-        sem_num = timetable_data.get("semester", 3)
-        dept_id = timetable_data.get("department_id")
-        if sem_num in (1, 2) or not dept_id or str(dept_id).lower() in ("dept_basic_science", "dept_firstyear", "firstyear", "first year", "none"):
-            dept_id = None
+        # 1. Normalize target logical timetable scope across all semesters (1-8) and coordinator types
+        def _norm_ay(val: Any) -> str:
+            return str(val or "").replace("–", "-").replace("_", "-").strip()
+
+        def _norm_sem(val: Any, default: int = 3) -> int:
+            try:
+                return int(val)
+            except (TypeError, ValueError):
+                return default
+
+        def _norm_sec(val: Any) -> str:
+            raw = str(val or "").strip()
+            raw = re.sub(r"^sec(?:tion)?[\s_-]*", "", raw, flags=re.IGNORECASE)
+            return raw.strip().upper()
+
+        def _norm_dept(val: Any, sem: int) -> Optional[str]:
+            raw = str(val or "").strip()
+            if sem in (1, 2) or not raw or raw.lower() in (
+                "dept_basic_science",
+                "dept_firstyear",
+                "firstyear",
+                "first year",
+                "none",
+                "null",
+            ):
+                return None
+            return raw.lower()
+
+        def _norm_sem_type(val: Any, sem: int) -> str:
+            if hasattr(val, "value"):
+                val = val.value
+            s = str(val or "").strip().upper()
+            if s in (SemesterType.ODD.value, SemesterType.EVEN.value):
+                return s
+            return SemesterType.ODD.value if sem % 2 != 0 else SemesterType.EVEN.value
+
+        sem_num = _norm_sem(timetable_data.get("semester"), default=3)
+        dept_id = _norm_dept(timetable_data.get("department_id"), sem_num)
 
         # Clean academic year and section
-        ay = str(timetable_data.get("academic_year") or "").replace("–", "-").strip()
-        sec = str(timetable_data.get("section") or "").replace("Section", "").strip().upper()
+        ay = _norm_ay(timetable_data.get("academic_year"))
+        sec = _norm_sec(timetable_data.get("section"))
         if not timetable_id or not ay or not sec:
             raise RelationshipValidationError(
                 "Invalid timetable draft scope: timetable_id, academic_year, and section are required."
@@ -639,11 +673,7 @@ class TimetableRepository(BaseFirestoreRepository):
             )
         status_val = TimetableStatus.DRAFT.value
 
-        sem_type_val = timetable_data.get("semester_type")
-        if not sem_type_val:
-            sem_type_val = SemesterType.ODD.value if sem_num % 2 != 0 else SemesterType.EVEN.value
-        elif hasattr(sem_type_val, "value"):
-            sem_type_val = sem_type_val.value
+        sem_type_val = _norm_sem_type(timetable_data.get("semester_type"), sem_num)
 
         now = utc_now_iso()
 
@@ -656,10 +686,10 @@ class TimetableRepository(BaseFirestoreRepository):
                 raise RelationshipValidationError(
                     f"Cannot replace placements for protected {existing_status} timetable '{timetable_id}'."
                 )
-            existing_ay = str(existing_tt.get("academic_year") or "").replace("–", "-").strip()
-            existing_sec = str(existing_tt.get("section") or "").replace("Section", "").strip().upper()
-            existing_sem = existing_tt.get("semester")
-            existing_dept = existing_tt.get("department_id")
+            existing_ay = _norm_ay(existing_tt.get("academic_year"))
+            existing_sec = _norm_sec(existing_tt.get("section"))
+            existing_sem = _norm_sem(existing_tt.get("semester"), default=sem_num) if existing_tt.get("semester") is not None else None
+            existing_dept = _norm_dept(existing_tt.get("department_id"), existing_sem if existing_sem is not None else sem_num)
             if (
                 (existing_ay and existing_ay != ay)
                 or (existing_sem is not None and existing_sem != sem_num)
@@ -681,23 +711,36 @@ class TimetableRepository(BaseFirestoreRepository):
 
         # Cross-department & intra-draft hard clash validation BEFORE any writes/deletes
         all_inst_slots = await self.slot_repo.list_all_paginated() if self.slot_repo else []
-        ay_tts = await self.list_all_paginated(filters={"academic_year": ay})
-        same_term_other_tt_ids = {
-            str(t.get("id"))
-            for t in ay_tts
-            if t.get("id")
-            and str(t.get("id")) != timetable_id
-            and (
-                not t.get("semester_type")
-                or str(getattr(t.get("semester_type"), "value", t.get("semester_type"))).upper() == str(sem_type_val).upper()
-            )
-        }
+        all_tts = await self.list_all_paginated()
+
+        target_scope = (ay, sem_num, dept_id, sec)
+        same_scope_tt_ids = {timetable_id}
+        same_term_other_tt_ids = set()
+        for t in all_tts:
+            tid = str(t.get("id") or "").strip()
+            if not tid:
+                continue
+            if tid == timetable_id:
+                same_scope_tt_ids.add(tid)
+                continue
+            t_ay = _norm_ay(t.get("academic_year"))
+            if t_ay != ay:
+                continue
+            t_sem = _norm_sem(t.get("semester"), default=-1)
+            t_sec = _norm_sec(t.get("section"))
+            t_dept = _norm_dept(t.get("department_id"), t_sem if t_sem > 0 else sem_num)
+            if (t_ay, t_sem, t_dept, t_sec) == target_scope:
+                same_scope_tt_ids.add(tid)
+                continue
+            t_sem_type = _norm_sem_type(t.get("semester_type"), t_sem if t_sem > 0 else sem_num)
+            if t_sem_type == sem_type_val:
+                same_term_other_tt_ids.add(tid)
         ext_fac_busy: Dict[Tuple[str, str, int], str] = {}
         ext_room_busy: Dict[Tuple[str, str, int], str] = {}
         ext_lab_busy: Dict[Tuple[str, str, int], str] = {}
         for es in all_inst_slots:
             es_tt = str(es.get("timetable_id") or "")
-            if es_tt == timetable_id or (same_term_other_tt_ids and es_tt not in same_term_other_tt_ids):
+            if es_tt in same_scope_tt_ids or es_tt not in same_term_other_tt_ids:
                 continue
             es_day = str(es.get("day") or "").strip().upper()
             es_p = int(es.get("slot_number") or es.get("period") or 1)
@@ -739,6 +782,41 @@ class TimetableRepository(BaseFirestoreRepository):
                     "Cannot place this session: Tea break and lunch break are protected institutional periods."
                 )
             p_sub = str(p.get("subject_code") or p.get("subject_id") or p.get("subject_name") or "Subject")
+            p_stype_u = str(p.get("session_type") or "").strip().upper()
+            p_sid_l = str(p.get("subject_id") or "").strip().lower()
+            p_scode_u = str(p.get("subject_code") or "").strip().upper()
+            p_sname_u = str(p.get("subject_name") or p.get("subject_title") or "").strip().upper()
+            p_is_inst_nss_or_mmm = (
+                p_stype_u in ("NSS", "INSTITUTIONAL")
+                or p_sid_l in ("inst_nss", "nss", "inst_mmm", "mmm")
+                or p_scode_u in ("NSS", "MMM")
+                or "NATIONAL SERVICE SCHEME" in p_sname_u
+                or "MENTOR MENTEE" in p_sname_u
+            )
+            if p_day == "TUESDAY" and not p_is_inst_nss_or_mmm:
+                for step in range(p_dur):
+                    occ_p = p_period + step
+                    if occ_p in (6, 7):
+                        raise RelationshipValidationError(
+                            f"Tuesday Period {occ_p} is reserved institution-wide for NSS – National Service Scheme and cannot be occupied by '{p_sub}'."
+                        )
+            if p_day == "SATURDAY":
+                p_is_mmm_only = (
+                    p_stype_u == "INSTITUTIONAL"
+                    or p_sid_l in ("inst_mmm", "mmm")
+                    or p_scode_u == "MMM"
+                    or "MENTOR MENTEE" in p_sname_u
+                )
+                for step in range(p_dur):
+                    occ_p = p_period + step
+                    if occ_p == 4 and not p_is_mmm_only:
+                        raise RelationshipValidationError(
+                            f"Saturday Period 4 is reserved institution-wide for MMM – Mentor Mentee Meeting and cannot be occupied by '{p_sub}'."
+                        )
+                    if occ_p >= 5:
+                        raise RelationshipValidationError(
+                            f"Saturday Period {occ_p} must remain empty and cannot be occupied by '{p_sub}'."
+                        )
             p_facs = [
                 str(fid).strip()
                 for fid in [p.get("faculty_id"), *(p.get("co_faculty_ids") or [])]
@@ -752,6 +830,11 @@ class TimetableRepository(BaseFirestoreRepository):
                 else (f"room_{p_room_name.lower().replace(' ', '_')}" if p_room_name else "")
             )
             p_lab_id = str(p.get("lab_id") or "").strip()
+            p_is_lab_flag = bool(p.get("is_lab") or p.get("is_practical") or p_lab_id)
+            if p_is_lab_flag and p_dur >= 3:
+                raise RelationshipValidationError(
+                    f"Laboratory '{p_sub}' has duration {p_dur} periods. Every laboratory must occupy exactly 2 consecutive periods."
+                )
             for step in range(p_dur):
                 occ_p = p_period + step
                 for fid in p_facs:
@@ -1171,12 +1254,13 @@ class WorkloadRecordRepository(BaseFirestoreRepository):
     async def create(self, doc_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
         faculty_id = data["faculty_id"]
         academic_year = data["academic_year"]
+        semester = data.get("semester")
 
         if not await self.faculty_repo.exists(faculty_id):
             raise RelationshipValidationError(f"Referenced faculty_id '{faculty_id}' does not exist.")
 
         # Overwrite any client-supplied totals with authoritative server calculations
-        derived_metrics = await self.calculate_faculty_workload(faculty_id, academic_year)
+        derived_metrics = await self.calculate_faculty_workload(faculty_id, academic_year, semester=semester)
         payload = {**data, **derived_metrics}
 
         return await super().create(doc_id, payload)
@@ -1185,12 +1269,13 @@ class WorkloadRecordRepository(BaseFirestoreRepository):
         existing = await self.get_or_raise(doc_id)
         faculty_id = updates.get("faculty_id", existing["faculty_id"])
         academic_year = updates.get("academic_year", existing["academic_year"])
+        semester = updates.get("semester", existing.get("semester"))
 
         if not await self.faculty_repo.exists(faculty_id):
             raise RelationshipValidationError(f"Referenced faculty_id '{faculty_id}' does not exist.")
 
         # Recalculate authoritative metrics
-        derived_metrics = await self.calculate_faculty_workload(faculty_id, academic_year)
+        derived_metrics = await self.calculate_faculty_workload(faculty_id, academic_year, semester=semester)
         payload = {**updates, **derived_metrics}
 
         return await super().update(doc_id, payload)

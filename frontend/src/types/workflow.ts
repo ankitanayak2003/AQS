@@ -188,6 +188,11 @@ export interface BasicSciencePlacement {
   isDeanLocked?: boolean;
   lockedReason?: string;
   subjectId?: string;
+  facultyId?: string;
+  coFacultyIds?: string[];
+  roomId?: string;
+  labId?: string;
+  batch?: string | null;
 }
 
 export interface CycleSectionTimetable {
@@ -283,6 +288,11 @@ export interface DeptPlacement {
   lockedStage?: 'Institutional (Dean)' | 'Basic Science';
   lockedReason?: string;
   subjectId?: string;
+  facultyId?: string;
+  coFacultyIds?: string[];
+  roomId?: string;
+  labId?: string;
+  batch?: string | null;
 }
 
 export interface DeptSectionTimetable {

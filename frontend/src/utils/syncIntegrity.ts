@@ -458,6 +458,8 @@ export function mergeConsecutiveLabPlacements<T extends MergeableLabPlacement>(
     if (!isLabPlacement(a) || !isLabPlacement(b)) return false;
     if (normStr(a.day).toUpperCase() !== normStr(b.day).toUpperCase()) return false;
     if ((a.startPeriod || 1) + (a.duration || 1) !== (b.startPeriod || 1)) return false;
+    const maxAllowedDur = 2;
+    if ((a.duration || 1) + (b.duration || 1) > maxAllowedDur) return false;
     if (normBatch(a.batch) !== normBatch(b.batch)) return false;
 
     const sessA = normStr(a.practicalSessionId);

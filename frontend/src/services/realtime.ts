@@ -24,11 +24,15 @@ class RealtimeStreamManager {
   private abortController: AbortController | null = null;
   private listeners: Set<RealtimeEventHandler> = new Set();
   private reconnectTimeout: number | null = null;
+  private pollInterval: number | null = null;
+  private reconnectDelayMs: number = 5000;
   private isConnected: boolean = false;
+  private isDisconnected: boolean = false;
 
   public async connect(token?: string) {
     if (typeof window === 'undefined' || !window.fetch) return;
-    if (this.abortController) return;
+    if (this.abortController || this.pollInterval !== null) return;
+    this.isDisconnected = false;
 
     this.abortController = new AbortController();
     const authToken = token || (await getActiveBearerToken());
@@ -53,12 +57,37 @@ class RealtimeStreamManager {
         return;
       }
 
-      if (!response.ok || !response.body) {
+      if (!response.ok) {
+        this.handleDisconnect(token);
+        return;
+      }
+
+      const contentType = response.headers.get('content-type') || '';
+      if (contentType.includes('application/json')) {
+        // Serverless production mode: backend signals bounded polling instead of infinite SSE
+        let pollMs = 30000;
+        try {
+          const info = await response.json();
+          if (typeof info?.poll_interval_ms === 'number' && info.poll_interval_ms >= 15000) {
+            pollMs = info.poll_interval_ms;
+          }
+        } catch {
+          // Keep default 30s polling interval
+        }
+        this.abortController = null;
+        this.isConnected = true;
+        this.reconnectDelayMs = 5000;
+        this.startPolling(pollMs);
+        return;
+      }
+
+      if (!response.body) {
         this.handleDisconnect(token);
         return;
       }
 
       this.isConnected = true;
+      this.reconnectDelayMs = 5000;
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = '';
@@ -84,25 +113,58 @@ class RealtimeStreamManager {
           }
         }
       }
+      if (!this.isDisconnected) {
+        this.handleDisconnect(token);
+      }
     } catch (err: any) {
-      if (err.name !== 'AbortError') {
+      if (err.name !== 'AbortError' && !this.isDisconnected) {
         this.handleDisconnect(token);
       }
     }
   }
 
+  private startPolling(intervalMs: number) {
+    if (this.pollInterval !== null || typeof window === 'undefined') return;
+    this.pollInterval = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) {
+        return;
+      }
+      this.notifyListeners({
+        type: 'POLL_REFRESH',
+        timestamp: new Date().toISOString(),
+      });
+    }, intervalMs);
+  }
+
   private handleDisconnect(token?: string) {
     this.isConnected = false;
-    this.disconnect();
+    if (this.abortController) {
+      this.abortController.abort();
+      this.abortController = null;
+    }
+    if (this.isDisconnected) return;
+    const delay = this.reconnectDelayMs;
+    this.reconnectDelayMs = Math.min(30000, this.reconnectDelayMs * 2);
     if (!this.reconnectTimeout) {
       this.reconnectTimeout = window.setTimeout(() => {
         this.reconnectTimeout = null;
-        this.connect(token);
-      }, 5000);
+        if (!this.isDisconnected) {
+          this.connect(token);
+        }
+      }, delay);
     }
   }
 
   public disconnect() {
+    this.isDisconnected = true;
+    if (this.reconnectTimeout !== null) {
+      window.clearTimeout(this.reconnectTimeout);
+      this.reconnectTimeout = null;
+    }
+    if (this.pollInterval !== null) {
+      window.clearInterval(this.pollInterval);
+      this.pollInterval = null;
+    }
     if (this.abortController) {
       this.abortController.abort();
       this.abortController = null;

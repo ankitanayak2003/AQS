@@ -22,6 +22,7 @@ class Settings(BaseSettings):
     APP_VERSION: str = "0.1.0"
     ENVIRONMENT: str = "development"
     DEBUG: bool = True
+    SERVERLESS_MODE: Optional[bool] = None
     PORT: int = 8001
     HOST: str = "127.0.0.1"
 
@@ -29,10 +30,15 @@ class Settings(BaseSettings):
     CORS_ORIGINS: List[str] = [
         "http://localhost:5173",
         "http://127.0.0.1:5173",
+        "http://[::1]:5173",
         "http://localhost:3000",
     ]
 
     # Firebase Admin SDK Configuration
+    FIREBASE_CREDENTIALS_JSON: Optional[str] = Field(
+        default=None,
+        description="Complete Firebase service account JSON string (preferred for serverless/Vercel production)",
+    )
     FIREBASE_CREDENTIALS_PATH: Optional[str] = Field(
         default=None,
         description="Path to serviceAccountKey.json relative to backend directory or absolute",
@@ -56,6 +62,7 @@ class Settings(BaseSettings):
     REDIS_DEFAULT_TTL: int = 300
     REDIS_SOCKET_TIMEOUT: float = 1.5
     REDIS_MAX_CONNECTIONS: int = 50
+    GENERATION_LOCK_TTL_SECONDS: int = 180
     CACHE_KEY_VERSION: str = "v1"
 
     # Cache TTL Configuration (in seconds, dataset-specific)
@@ -77,6 +84,14 @@ class Settings(BaseSettings):
     def is_production(self) -> bool:
         """Returns True when running in a production environment."""
         return self.ENVIRONMENT.strip().lower() in {"production", "prod"}
+
+    @property
+    def is_serverless(self) -> bool:
+        """Returns True when running in Vercel or another stateless serverless runtime."""
+        if self.SERVERLESS_MODE is not None:
+            return bool(self.SERVERLESS_MODE)
+        import os
+        return bool(os.getenv("VERCEL") == "1" or os.getenv("VERCEL_ENV"))
 
     @property
     def is_dev_auth_allowed(self) -> bool:

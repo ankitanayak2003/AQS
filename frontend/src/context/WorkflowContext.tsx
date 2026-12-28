@@ -1257,6 +1257,13 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
       if (active) {
         const evtType = String(event?.type || '').toUpperCase();
         const evtTtId = String((event as any)?.entity_id || (event as any)?.data?.timetable_id || '').trim();
+        if (evtType === 'POLL_REFRESH') {
+          invalidateClientCache('/timetables');
+          invalidateClientCache('/timetable-slots');
+          invalidateClientCache('/workload-records');
+          syncBackendData();
+          return;
+        }
         if (evtType === 'TIMETABLE_SAVED' && evtTtId && saveCoordinatorRef.current.isSaving(evtTtId)) {
           return;
         }

@@ -1,3 +1,4 @@
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -19,11 +20,7 @@ from tests.mock_firestore import MockFirestoreClient
 
 
 def _run(coro):
-    try:
-        coro.send(None)
-    except StopIteration as result:
-        return result.value
-    raise AssertionError("Fixture coroutine unexpectedly suspended.")
+    return asyncio.run(coro)
 
 
 def _slot_row():
