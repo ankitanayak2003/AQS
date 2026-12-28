@@ -4,7 +4,12 @@
     "backend": {
       "root": "backend",
       "framework": "fastapi",
-      "entrypoint": "app/main.py"
+      "entrypoint": "app/main.py",
+      "functions": {
+        "app/main.py": {
+          "maxDuration": 120
+        }
+      }
     },
     "frontend": {
       "root": "frontend",
