@@ -5,6 +5,7 @@ batch, and cross-department conflict rules.
 """
 
 from typing import List, Dict, Any, Optional
+import re
 from collections import defaultdict
 from app.models.entities import (
     TimetableSlot,
@@ -157,7 +158,23 @@ class ScheduleValidationEngine:
             for step in range(f_dur):
                 current_p = slot.slot_number + step
                 day_u = slot.day.value if hasattr(slot.day, "value") else str(slot.day).upper()
-                if day_u == "SATURDAY" and current_p > 3:
+                slot_stype = str(getattr(slot, "session_type", "") or "").upper()
+                slot_sid = str(getattr(slot, "subject_id", "") or "").strip().lower()
+                slot_scode = str(getattr(slot, "subject_code", "") or "").strip().upper()
+                slot_sname = str(getattr(slot, "subject_name", "") or "").strip().upper()
+                is_mmm_inst = (
+                    slot_sid in ("inst_mmm", "mmm")
+                    or slot_scode == "MMM"
+                    or "MENTOR MENTEE" in slot_sname
+                    or slot_stype == "INSTITUTIONAL"
+                )
+                is_nss_inst = (
+                    slot_stype == "NSS"
+                    or slot_sid in ("inst_nss", "nss")
+                    or slot_scode == "NSS"
+                    or "NATIONAL SERVICE SCHEME" in slot_sname
+                )
+                if day_u == "SATURDAY" and current_p > 3 and not (is_mmm_inst or is_nss_inst):
                     clashes.append({
                         "type": "SATURDAY_AFTERNOON_VIOLATION",
                         "severity": "ERROR",
@@ -166,15 +183,21 @@ class ScheduleValidationEngine:
                         "slot_id": slot.id,
                         "message": f"Session for '{sub_title}' violates Saturday restriction (Period {current_p} > 3 must remain empty).",
                     })
-                slot_stype = str(getattr(slot, "session_type", "") or "").upper()
-                if slot_stype == "NSS" and current_p not in (6, 7):
+                if (
+                    day_u == "TUESDAY"
+                    and current_p in (6, 7)
+                    and not (is_nss_inst or is_mmm_inst or getattr(slot, "is_common_event", False))
+                ):
                     clashes.append({
-                        "type": "NSS_PERIOD_VIOLATION",
+                        "type": "NSS_RESERVED_SLOT_VIOLATION",
                         "severity": "ERROR",
                         "day": day_u,
                         "slot_number": current_p,
                         "slot_id": slot.id,
-                        "message": f"NSS session must occupy Periods 6 and 7 (found Period {current_p}).",
+                        "message": (
+                            f"Tuesday Period {current_p} is reserved institution-wide for NSS – National Service Scheme "
+                            f"and cannot be occupied by '{sub_title}'."
+                        ),
                     })
                 for t_fid in slot_fac_team:
                     faculty_period_types[(t_fid, slot.day.value, current_p)] = is_lab_sess
@@ -309,7 +332,46 @@ class ScheduleValidationEngine:
                     "message": f"Practical session for '{sub_title}' is pending laboratory assignment.",
                 })
 
-        # 3. Check Consecutive Periods for Practical Sessions
+        # 3. Check Consecutive Periods for Practical Sessions & Duration Rule (2P default, 3P CAED only)
+        def _is_caed_slot(slot_obj: TimetableSlot) -> bool:
+            sub_obj = subjects_map.get(slot_obj.subject_id)
+            code_u = str(
+                getattr(sub_obj, "course_code", "")
+                or getattr(sub_obj, "code", "")
+                or getattr(slot_obj, "subject_code", "")
+                or slot_obj.subject_id
+                or ""
+            ).strip().upper()
+            name_u = str(
+                getattr(sub_obj, "course_name", "")
+                or getattr(slot_obj, "subject_name", "")
+                or ""
+            ).strip().upper()
+            return (
+                code_u.startswith("25MECC13")
+                or "MECC13" in code_u
+                or bool(re.search(r"\bCAED\b", code_u))
+                or "COMPUTER AIDED ENGINEERING DRAWING" in name_u
+                or bool(re.search(r"\bCAED\b", name_u))
+            )
+
+        for slot in slots:
+            f_dur = getattr(slot, "duration_slots", 1) or 1
+            if (slot.is_lab or slot.lab_id) and f_dur >= 3 and not _is_caed_slot(slot):
+                sub_obj = subjects_map.get(slot.subject_id)
+                sub_title = sub_obj.course_name if sub_obj else slot.subject_id
+                clashes.append({
+                    "type": "INVALID_LAB_DURATION",
+                    "severity": "ERROR",
+                    "subject_id": slot.subject_id,
+                    "day": slot.day.value if hasattr(slot.day, "value") else str(slot.day),
+                    "slot_number": slot.slot_number,
+                    "message": (
+                        f"Laboratory '{sub_title}' has duration {f_dur} periods; "
+                        "only CAED may occupy 3 consecutive periods (all other labs must be 2 periods)."
+                    ),
+                })
+
         for sess_id, sess_slots in practical_sessions.items():
             if len(sess_slots) < 2:
                 clashes.append({
@@ -320,6 +382,20 @@ class ScheduleValidationEngine:
                 })
             else:
                 sorted_slots = sorted(sess_slots, key=lambda s: s.slot_number)
+                is_caed_sess = any(_is_caed_slot(s) for s in sorted_slots)
+                if not is_caed_sess and len(sorted_slots) > 2:
+                    sub_obj = subjects_map.get(sorted_slots[0].subject_id)
+                    sub_title = sub_obj.course_name if sub_obj else sorted_slots[0].subject_id
+                    clashes.append({
+                        "type": "INVALID_LAB_DURATION",
+                        "severity": "ERROR",
+                        "practical_session_id": sess_id,
+                        "subject_id": sorted_slots[0].subject_id,
+                        "message": (
+                            f"Laboratory session '{sub_title}' occupies {len(sorted_slots)} periods; "
+                            "only CAED may occupy 3 consecutive periods (all other labs must occupy 2 periods)."
+                        ),
+                    })
                 for i in range(len(sorted_slots) - 1):
                     s1, s2 = sorted_slots[i], sorted_slots[i + 1]
                     if s2.slot_number != s1.slot_number + 1:
@@ -498,12 +574,18 @@ class ScheduleValidationEngine:
                         "message": f"Dean-locked institutional slot '{lock_desc}' is missing on {l_day} Period {l_period}.",
                     })
 
-        # 8. Check Non-Empty Working Days (Monday-Friday)
+        # 8. Check Non-Empty Working Days (Monday-Friday; Tuesday counts classes outside P6-P7)
         if required_non_empty_days:
-            scheduled_days = {
-                (s.day.value if hasattr(s.day, "value") else str(s.day)).upper()
-                for s in slots
-            }
+            scheduled_days = set()
+            for s in slots:
+                s_day_u = (s.day.value if hasattr(s.day, "value") else str(s.day)).upper()
+                if s_day_u == "TUESDAY":
+                    s_dur = max(1, int(getattr(s, "duration_slots", 1) or 1))
+                    occ_ps = [int(s.slot_number) + st for st in range(s_dur)]
+                    if any(op not in (6, 7) for op in occ_ps):
+                        scheduled_days.add(s_day_u)
+                else:
+                    scheduled_days.add(s_day_u)
             for req_day in required_non_empty_days:
                 norm_req_day = str(req_day).upper()
                 if norm_req_day not in scheduled_days:

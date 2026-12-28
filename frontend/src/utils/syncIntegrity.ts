@@ -454,10 +454,17 @@ export function mergeConsecutiveLabPlacements<T extends MergeableLabPlacement>(
   const isLabPlacement = (p: T) =>
     Boolean(p.is_lab || p.is_practical || p.labId || p.practicalSessionId);
 
+  const isCaedPlacement = (p: T) => {
+    const codeU = normStr(p.subjectCode || p.subjectId).toUpperCase();
+    return codeU.startsWith('25MECC13') || codeU.includes('MECC13') || /\bCAED\b/.test(codeU);
+  };
+
   const canMerge = (a: T, b: T): boolean => {
     if (!isLabPlacement(a) || !isLabPlacement(b)) return false;
     if (normStr(a.day).toUpperCase() !== normStr(b.day).toUpperCase()) return false;
     if ((a.startPeriod || 1) + (a.duration || 1) !== (b.startPeriod || 1)) return false;
+    const maxAllowedDur = isCaedPlacement(a) || isCaedPlacement(b) ? 3 : 2;
+    if ((a.duration || 1) + (b.duration || 1) > maxAllowedDur) return false;
     if (normBatch(a.batch) !== normBatch(b.batch)) return false;
 
     const sessA = normStr(a.practicalSessionId);

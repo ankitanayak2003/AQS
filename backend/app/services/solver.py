@@ -303,6 +303,7 @@ class TimetableSolverEngine:
         fixed_theory_counts: Optional[Dict[str, int]] = None,
         fixed_tutorial_counts: Optional[Dict[str, int]] = None,
         fixed_lab_batches: Optional[Set[Tuple[str, Optional[str]]]] = None,
+        has_nss_locked: bool = False,
     ) -> Tuple[List[Dict[str, Any]], Optional[TimetableGenerationResponse], Dict[str, List[Dict[str, Any]]], List[str]]:
         """
         Decomposes input subjects and matched common events into prioritized scheduling units:
@@ -351,18 +352,21 @@ class TimetableSolverEngine:
         tutorial_subjects: List[Subject] = []
 
         def _is_caed_subject(sub: Subject) -> bool:
-            code_u = str(getattr(sub, "code", "") or getattr(sub, "subject_code", "") or "").strip().upper()
-            if code_u.startswith("25MECC13") or "MECC13" in code_u or "CAED" in code_u:
+            code_u = str(
+                getattr(sub, "course_code", "")
+                or getattr(sub, "code", "")
+                or getattr(sub, "subject_code", "")
+                or ""
+            ).strip().upper()
+            if code_u.startswith("25MECC13") or "MECC13" in code_u or bool(re.search(r"\bCAED\b", code_u)):
                 return True
-            if not code_u:
-                name_u = str(getattr(sub, "course_name", "") or "").strip().upper()
-                return "COMPUTER AIDED ENGINEERING DRAWING" in name_u or "CAED" in name_u
-            return False
+            name_u = str(getattr(sub, "course_name", "") or "").strip().upper()
+            return "COMPUTER AIDED ENGINEERING DRAWING" in name_u or bool(re.search(r"\bCAED\b", name_u))
 
         for sub in subjects:
             role = classify_subject_priority_role(sub)
             if role == "NSS":
-                if sub.id in covered_common_sub_ids or has_nss_common:
+                if sub.id in covered_common_sub_ids or has_nss_common or has_nss_locked:
                     continue
                 nss_placement_subjects.append(sub)
             elif role == "PLACEMENT":
@@ -799,10 +803,16 @@ class TimetableSolverEngine:
                 day_upper = str(d).upper()
                 if day_upper == "SATURDAY":
                     continue
+                is_nss_unit = (
+                    str(unit.get("unit_kind") or "").upper() == "NSS"
+                    or str(unit.get("common_event_type") or "").upper() == "NSS"
+                )
                 for p in periods:
-                    if str(unit.get("unit_kind") or "").upper() == "NSS" and not unit.get("is_common_event"):
-                        if day_upper == "SATURDAY" or p != 6:
+                    if is_nss_unit and not unit.get("is_common_event"):
+                        if day_upper != "TUESDAY" or p != 6:
                             continue
+                    if not is_nss_unit and day_upper == "TUESDAY" and any((p + step) in (6, 7) for step in range(dur)):
+                        continue
                     if unit.get("is_common_event"):
                         if d != unit.get("fixed_day") or p != unit.get("fixed_start_period"):
                             continue
@@ -1271,7 +1281,7 @@ class TimetableSolverEngine:
                             faculty_duty_blocked.add((d_fac, b_day, int(b_p)))
 
         dean_locked_faculty_slots: Set[Tuple[str, str, int]] = set()
-        dean_locked_time_slots: Set[Tuple[str, int]] = set()
+        dean_locked_time_slots: Set[Tuple[str, int]] = {("TUESDAY", 6), ("TUESDAY", 7)}
         locked_slots_generated: List[Dict[str, Any]] = []
         fixed_theory_counts: Dict[str, int] = {}
         fixed_tutorial_counts: Dict[str, int] = {}
@@ -1307,11 +1317,12 @@ class TimetableSolverEngine:
                         l_p = int(l_p)
                     except (ValueError, TypeError):
                         l_p = None
-                if l_day not in days or l_p is None or l_p not in periods:
+                allowed_lock_days = set(days) | {"SATURDAY"}
+                if l_day not in allowed_lock_days or l_p is None or l_p not in periods:
                     l_sub_label = lock.get("subject_id") or lock.get("name", "Institutional Activity")
                     fixed_slot_conflicts.append(
                         f"Manually fixed slot for '{l_sub_label}' has unsupported day '{l_day}' or period '{l_p}' "
-                        f"(allowed days={days}, periods={periods})."
+                        f"(allowed days={sorted(allowed_lock_days)}, periods={periods})."
                     )
                     continue
 
@@ -1323,6 +1334,10 @@ class TimetableSolverEngine:
                 l_is_tut = bool(lock.get("is_tutorial"))
                 l_sub_id = lock.get("subject_id") or lock.get("name", "Institutional Activity")
 
+                real_lock_facs = [
+                    tf_id for tf_id in ([l_fac] if l_fac else []) + l_co_facs
+                    if tf_id and str(tf_id).strip() not in ("", "fac_unassigned", "Unassigned")
+                ]
                 for step in range(l_dur):
                     occ_p = l_p + step
                     if (not has_between_4_5_lunch and occ_p == lunch_period) or (
@@ -1340,7 +1355,7 @@ class TimetableSolverEngine:
                         )
                     existing_b.add(l_batch_key)
                     dean_locked_time_slots.add((l_day, occ_p))
-                    for tf_id in ([l_fac] if l_fac else []) + l_co_facs:
+                    for tf_id in real_lock_facs:
                         dean_locked_faculty_slots.add((tf_id, l_day, occ_p))
                         if merged_ext_faculty_busy.get((tf_id, l_day, occ_p)):
                             fixed_slot_conflicts.append(
@@ -1355,7 +1370,7 @@ class TimetableSolverEngine:
                             f"Manually fixed slot for '{l_sub_id}' on {l_day} Period {occ_p} clashes with external booking for lab '{l_lab}'."
                         )
 
-                if lock.get("subject_id"):
+                if lock.get("subject_id") and str(lock.get("subject_id")) not in ("inst_mmm", "inst_nss"):
                     if l_is_lab:
                         fixed_lab_batches.add((lock["subject_id"], l_batch))
                     elif l_is_tut:
@@ -1365,7 +1380,7 @@ class TimetableSolverEngine:
 
                 eff_wl = compute_effective_session_workload(l_dur, l_is_lab)
                 eff_hh = int(round(eff_wl * 2))
-                for tf_id in ([l_fac] if l_fac else []) + l_co_facs:
+                for tf_id in real_lock_facs:
                     fixed_faculty_hours[tf_id] = fixed_faculty_hours.get(tf_id, 0.0) + eff_wl
                     fixed_daily_hh[(tf_id, l_day)] = fixed_daily_hh.get((tf_id, l_day), 0) + eff_hh
 
@@ -1391,7 +1406,7 @@ class TimetableSolverEngine:
                     "session_type": lock.get("session_type") or ("LAB" if l_is_lab else ("TUTORIAL" if l_is_tut else "THEORY")),
                     "duration_slots": l_dur,
                     "session_duration_slots": lock.get("session_duration_slots") or l_dur,
-                    "is_locked": True,
+                    "is_locked": bool(lock.get("is_locked", False)),
                     "locked_by": lock.get("locked_by", "manual_fixed_slot"),
                     "lock_reason": lock.get("lock_reason") or "Manually Fixed Slot",
                     "batch": l_batch,
@@ -1441,6 +1456,12 @@ class TimetableSolverEngine:
         # -------------------------------------------------------------
         # 3. Prioritized Decomposition (Priority 1 Labs -> 2 NSS/Place -> 3 Theory -> 4 Tutorials)
         # -------------------------------------------------------------
+        has_nss_locked = any(
+            str(lk.get("session_type") or "").strip().upper() == "NSS"
+            or str(lk.get("subject_id") or "").strip().lower() in ("inst_nss", "nss")
+            or str(lk.get("subject_code") or "").strip().upper() == "NSS"
+            for lk in (institutional_locked_slots or [])
+        )
         scheduling_units, decomp_err, eligibility_rejections, engine_notes = self._decompose_scheduling_units(
             request=request,
             subjects=subjects,
@@ -1455,6 +1476,7 @@ class TimetableSolverEngine:
             fixed_theory_counts=fixed_theory_counts,
             fixed_tutorial_counts=fixed_tutorial_counts,
             fixed_lab_batches=fixed_lab_batches,
+            has_nss_locked=has_nss_locked,
         )
         if decomp_err:
             return decomp_err

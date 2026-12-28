@@ -707,6 +707,7 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
 
   // Timetable Generation Action with Centralized Google OR-Tools CP-SAT Solver
   const handleGenerateTimetable = async () => {
+    if (isGenerating) return;
     if (subjects.length === 0) {
       setToastMsg({
         type: 'error',
@@ -764,7 +765,7 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
           startPeriod: s.slot_number,
           duration: s.duration_slots || 1,
           subjectId: s.subject_id,
-          subjectCode: matchedSub?.code || s.subject_id || '',
+          subjectCode: matchedSub?.code || s.subject_code || s.subject_id || '',
           subjectName: matchedSub?.name || s.subject_name || s.allocation_notes || s.subject_id,
           facultyId: s.faculty_id && s.faculty_id !== 'fac_unassigned' ? s.faculty_id : undefined,
           coFacultyIds: Array.isArray(s.co_faculty_ids) ? s.co_faculty_ids : undefined,
@@ -1478,16 +1479,11 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
                 // Presentation-only polish: when a 2-period lab occupies Periods 5-6 and Period 7 is empty,
                 // visually merge it across Periods 5-7 without altering its actual 2-period duration.
                 const p5Placements = getPlacementsAt(5);
-                const mergeP5LabToP7 =
+                const sacrificeLeisureForP5Lab =
                   p5Placements.length > 0 &&
-                  p5Placements.every((p) => (p.duration || 1) === 2) &&
-                  getPlacementsAt(6).length === 0 &&
-                  getPlacementsAt(7).length === 0;
+                  p5Placements.some((p) => (p.duration || 1) >= 2);
 
                 const isCoveredByPrevious = (period: number) => {
-                  if (period === 7 && mergeP5LabToP7) {
-                    return true;
-                  }
                   return dayPlacements.some(
                     (p) => p.startPeriod < period && period < p.startPeriod + p.duration
                   );
@@ -1508,7 +1504,10 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
                       cellPlacements.length > 1 &&
                       (batches.includes('WHOLE_SECTION') || new Set(batches).size !== batches.length);
                     const baseColSpan = Math.max(...cellPlacements.map((p) => p.duration || 1));
-                    const colSpan = period === 5 && mergeP5LabToP7 ? 3 : baseColSpan;
+                    const colSpan =
+                      period === 5 && sacrificeLeisureForP5Lab
+                        ? baseColSpan + 1
+                        : baseColSpan;
 
                     return (
                       <td
@@ -1690,12 +1689,14 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
                     {/* Period 5 */}
                     {renderPeriodCell(5)}
 
-                    {/* Break 3: LEISURE BREAK (Light Pink #F0D0E0) */}
-                    <td className="w-[42px] min-w-[40px] max-w-[46px] bg-[#F0D0E0] border border-black text-center align-middle p-0.5 text-[#4A1525] font-mono select-none">
-                      <span className="[writing-mode:vertical-rl] rotate-180 text-[8px] font-bold tracking-widest uppercase inline-block whitespace-nowrap py-1">
-                        Leisure
-                      </span>
-                    </td>
+                    {/* Break 3: LEISURE BREAK (sacrificed only when a continuous multi-period lab occupies P5–P6+) */}
+                    {!sacrificeLeisureForP5Lab && (
+                      <td className="w-[42px] min-w-[40px] max-w-[46px] bg-[#F0D0E0] border border-black text-center align-middle p-0.5 text-[#4A1525] font-mono select-none">
+                        <span className="[writing-mode:vertical-rl] rotate-180 text-[8px] font-bold tracking-widest uppercase inline-block whitespace-nowrap py-1">
+                          Leisure
+                        </span>
+                      </td>
+                    )}
 
                     {/* Periods 6 & 7 */}
                     {renderPeriodCell(6)}
@@ -1781,14 +1782,20 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
             s.id === editSubjectId ||
             (s.code && s.code.trim().toUpperCase() === editSubjectId.trim().toUpperCase())
         );
-        const isLabPlacement = Boolean(
-          (editingPlacement as any).is_lab ||
-            (editingPlacement as any).is_practical ||
-            (editingPlacement as any).labId ||
-            (editingPlacement.duration || 1) >= 2 ||
-            (selectedEditSub?.type || '').toLowerCase().includes('lab') ||
-            (selectedEditSub?.type || '').toLowerCase().includes('practical')
-        );
+        const isNssPlacement =
+          String((editingPlacement as any).session_type || '').toUpperCase() === 'NSS' ||
+          String(editingPlacement.subjectId || '').toLowerCase() === 'inst_nss' ||
+          String(editingPlacement.subjectCode || '').toUpperCase() === 'NSS';
+        const isLabPlacement =
+          !isNssPlacement &&
+          Boolean(
+            (editingPlacement as any).is_lab ||
+              (editingPlacement as any).is_practical ||
+              (editingPlacement as any).labId ||
+              (editingPlacement.duration || 1) >= 2 ||
+              (selectedEditSub?.type || '').toLowerCase().includes('lab') ||
+              (selectedEditSub?.type || '').toLowerCase().includes('practical')
+          );
         const allocatedFacNames = selectedEditSub?.facultyNames || [];
         return (
           <div className="fixed inset-0 z-50 bg-black/40 backdrop-blur-sm flex items-center justify-center p-4">
@@ -2036,7 +2043,19 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
                 >
                   <option value={1}>1 Period (Standard Theory — 55 min)</option>
                   <option value={2}>2 Consecutive Periods (Lab / Workshop)</option>
-                  <option value={3}>3 Consecutive Periods (Extended Lab / Activity)</option>
+                  {(() => {
+                    const codeU = String(pendingDrop?.subject.code || '').trim().toUpperCase();
+                    const nameU = String(pendingDrop?.subject.name || '').trim().toUpperCase();
+                    const isCaed =
+                      codeU.startsWith('25MECC13') ||
+                      codeU.includes('MECC13') ||
+                      /\bCAED\b/.test(codeU) ||
+                      nameU.includes('COMPUTER AIDED ENGINEERING DRAWING') ||
+                      /\bCAED\b/.test(nameU);
+                    return isCaed ? (
+                      <option value={3}>3 Consecutive Periods (CAED Lab)</option>
+                    ) : null;
+                  })()}
                 </select>
               </div>
 
