@@ -1783,19 +1783,6 @@ export const DeptTimetableEditor: React.FC = () => {
                 >
                   <option value={1}>1 Period (Lecture/Tutorial)</option>
                   <option value={2}>2 Periods (Laboratory/Workshop)</option>
-                  {(() => {
-                    const codeU = String(pendingDrop?.subjectCode || '').trim().toUpperCase();
-                    const titleU = String(pendingDrop?.subjectTitle || '').trim().toUpperCase();
-                    const isCaed =
-                      codeU.startsWith('25MECC13') ||
-                      codeU.includes('MECC13') ||
-                      /\bCAED\b/.test(codeU) ||
-                      titleU.includes('COMPUTER AIDED ENGINEERING DRAWING') ||
-                      /\bCAED\b/.test(titleU);
-                    return isCaed ? (
-                      <option value={3}>3 Periods (CAED Lab)</option>
-                    ) : null;
-                  })()}
                 </select>
               </div>
 

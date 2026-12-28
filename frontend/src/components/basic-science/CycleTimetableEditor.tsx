@@ -2043,19 +2043,6 @@ export const CycleTimetableEditor: React.FC<CycleTimetableEditorProps> = ({ cycl
                 >
                   <option value={1}>1 Period (Standard Theory — 55 min)</option>
                   <option value={2}>2 Consecutive Periods (Lab / Workshop)</option>
-                  {(() => {
-                    const codeU = String(pendingDrop?.subject.code || '').trim().toUpperCase();
-                    const nameU = String(pendingDrop?.subject.name || '').trim().toUpperCase();
-                    const isCaed =
-                      codeU.startsWith('25MECC13') ||
-                      codeU.includes('MECC13') ||
-                      /\bCAED\b/.test(codeU) ||
-                      nameU.includes('COMPUTER AIDED ENGINEERING DRAWING') ||
-                      /\bCAED\b/.test(nameU);
-                    return isCaed ? (
-                      <option value={3}>3 Consecutive Periods (CAED Lab)</option>
-                    ) : null;
-                  })()}
                 </select>
               </div>
 

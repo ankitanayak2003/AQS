@@ -373,9 +373,6 @@ class TimetableSolverEngine:
                 if sub.id in covered_common_sub_ids:
                     continue
                 nss_placement_subjects.append(sub)
-            elif _is_caed_subject(sub):
-                # CAED must be scheduled once per week per batch as one continuous 3-period lab block, never split into theory slots.
-                lab_subjects.append(sub)
             else:
                 if sub.is_lab or (sub.practical_hours and sub.practical_hours > 0) or str(sub.course_type or "").upper() == "PCCL":
                     lab_subjects.append(sub)
@@ -418,7 +415,7 @@ class TimetableSolverEngine:
             return co_min
 
         def _resolve_lab_duration(sub: Subject) -> int:
-            return 3 if _is_caed_subject(sub) else 2
+            return 2
 
         # -------------------------------------------------------------
         # Priority 1: Laboratory Units
@@ -801,13 +798,15 @@ class TimetableSolverEngine:
             # Placement variables Y[u, d, p] and venue variables X[u, d, p, v]
             for d in days:
                 day_upper = str(d).upper()
-                if day_upper == "SATURDAY":
-                    continue
                 is_nss_unit = (
                     str(unit.get("unit_kind") or "").upper() == "NSS"
                     or str(unit.get("common_event_type") or "").upper() == "NSS"
                 )
                 for p in periods:
+                    if day_upper == "SATURDAY" and not unit.get("is_common_event"):
+                        # Saturday P1-P3: regular academic classes allowed; P4 is MMM-only; P5-P7 remain empty.
+                        if p < 1 or (p + dur - 1) > 3:
+                            continue
                     if is_nss_unit and not unit.get("is_common_event"):
                         if day_upper != "TUESDAY" or p != 6:
                             continue
@@ -1097,11 +1096,10 @@ class TimetableSolverEngine:
                 working_days_count=getattr(request, "working_days_count", None),
                 explicit_days=None,
             )
-        # Automatic timetable generation must never schedule any class on Saturday (P1-P7 remain empty).
+        # Saturday allows regular academic classes in Periods 1-3, MMM in Period 4, and empty Periods 5-7.
         days = [
             d.value if hasattr(d, "value") else str(d)
             for d in resolved_days_enum
-            if (d.value if hasattr(d, "value") else str(d)).upper() != "SATURDAY"
         ]
         # In the 7-period institutional grid, Periods 1..7 are all teaching periods and Lunch Break sits between Period 4 and Period 5.
         has_between_4_5_lunch = (request.periods_per_day == 7 and request.lunch_period == 5)
@@ -1318,7 +1316,14 @@ class TimetableSolverEngine:
                     except (ValueError, TypeError):
                         l_p = None
                 allowed_lock_days = set(days) | {"SATURDAY"}
-                if l_day not in allowed_lock_days or l_p is None or l_p not in periods:
+                l_is_mmm_lock = (
+                    str(lock.get("subject_id") or "").strip().lower() in ("inst_mmm", "mmm")
+                    or str(lock.get("subject_code") or lock.get("code") or "").strip().upper() == "MMM"
+                    or "MENTOR MENTEE" in str(lock.get("subject_name") or lock.get("name") or "").strip().upper()
+                    or str(lock.get("session_type") or "").strip().upper() == "INSTITUTIONAL"
+                )
+                is_sat_p4_mmm = (l_is_mmm_lock and l_day == "SATURDAY" and l_p == 4)
+                if l_day not in allowed_lock_days or l_p is None or (l_p not in periods and not is_sat_p4_mmm):
                     l_sub_label = lock.get("subject_id") or lock.get("name", "Institutional Activity")
                     fixed_slot_conflicts.append(
                         f"Manually fixed slot for '{l_sub_label}' has unsupported day '{l_day}' or period '{l_p}' "
@@ -1340,7 +1345,16 @@ class TimetableSolverEngine:
                 ]
                 for step in range(l_dur):
                     occ_p = l_p + step
-                    if (not has_between_4_5_lunch and occ_p == lunch_period) or (
+                    if l_day == "SATURDAY":
+                        if occ_p == 4 and not l_is_mmm_lock:
+                            fixed_slot_conflicts.append(
+                                f"Manually fixed slot for '{l_sub_id}' on SATURDAY Period 4 is disallowed (only MMM is allowed in Period 4)."
+                            )
+                        elif occ_p >= 5:
+                            fixed_slot_conflicts.append(
+                                f"Manually fixed slot for '{l_sub_id}' on SATURDAY Period {occ_p} is disallowed (Periods 5-7 must remain empty)."
+                            )
+                    if (not has_between_4_5_lunch and occ_p == request.lunch_period and not is_sat_p4_mmm) or (
                         has_between_4_5_lunch
                         and l_dur > 1
                         and ((l_p <= 2 and (l_p + l_dur - 1) >= 3) or (l_p <= 4 and (l_p + l_dur - 1) >= 5))

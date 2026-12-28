@@ -174,14 +174,23 @@ class ScheduleValidationEngine:
                     or slot_scode == "NSS"
                     or "NATIONAL SERVICE SCHEME" in slot_sname
                 )
-                if day_u == "SATURDAY" and current_p > 3 and not (is_mmm_inst or is_nss_inst):
+                if day_u == "SATURDAY" and current_p == 4 and not is_mmm_inst:
                     clashes.append({
                         "type": "SATURDAY_AFTERNOON_VIOLATION",
                         "severity": "ERROR",
                         "day": day_u,
                         "slot_number": current_p,
                         "slot_id": slot.id,
-                        "message": f"Session for '{sub_title}' violates Saturday restriction (Period {current_p} > 3 must remain empty).",
+                        "message": f"Session for '{sub_title}' violates Saturday Period 4 restriction (only institutional MMM is allowed).",
+                    })
+                elif day_u == "SATURDAY" and current_p >= 5:
+                    clashes.append({
+                        "type": "SATURDAY_AFTERNOON_VIOLATION",
+                        "severity": "ERROR",
+                        "day": day_u,
+                        "slot_number": current_p,
+                        "slot_id": slot.id,
+                        "message": f"Session for '{sub_title}' violates Saturday restriction (Period {current_p} >= 5 must remain empty).",
                     })
                 if (
                     day_u == "TUESDAY"
@@ -332,32 +341,10 @@ class ScheduleValidationEngine:
                     "message": f"Practical session for '{sub_title}' is pending laboratory assignment.",
                 })
 
-        # 3. Check Consecutive Periods for Practical Sessions & Duration Rule (2P default, 3P CAED only)
-        def _is_caed_slot(slot_obj: TimetableSlot) -> bool:
-            sub_obj = subjects_map.get(slot_obj.subject_id)
-            code_u = str(
-                getattr(sub_obj, "course_code", "")
-                or getattr(sub_obj, "code", "")
-                or getattr(slot_obj, "subject_code", "")
-                or slot_obj.subject_id
-                or ""
-            ).strip().upper()
-            name_u = str(
-                getattr(sub_obj, "course_name", "")
-                or getattr(slot_obj, "subject_name", "")
-                or ""
-            ).strip().upper()
-            return (
-                code_u.startswith("25MECC13")
-                or "MECC13" in code_u
-                or bool(re.search(r"\bCAED\b", code_u))
-                or "COMPUTER AIDED ENGINEERING DRAWING" in name_u
-                or bool(re.search(r"\bCAED\b", name_u))
-            )
-
+        # 3. Check Consecutive Periods for Practical Sessions & Duration Rule (Every lab = 2 consecutive periods)
         for slot in slots:
             f_dur = getattr(slot, "duration_slots", 1) or 1
-            if (slot.is_lab or slot.lab_id) and f_dur >= 3 and not _is_caed_slot(slot):
+            if (slot.is_lab or slot.lab_id) and f_dur >= 3:
                 sub_obj = subjects_map.get(slot.subject_id)
                 sub_title = sub_obj.course_name if sub_obj else slot.subject_id
                 clashes.append({
@@ -368,7 +355,7 @@ class ScheduleValidationEngine:
                     "slot_number": slot.slot_number,
                     "message": (
                         f"Laboratory '{sub_title}' has duration {f_dur} periods; "
-                        "only CAED may occupy 3 consecutive periods (all other labs must be 2 periods)."
+                        "every laboratory must occupy exactly 2 consecutive periods."
                     ),
                 })
 
@@ -382,8 +369,7 @@ class ScheduleValidationEngine:
                 })
             else:
                 sorted_slots = sorted(sess_slots, key=lambda s: s.slot_number)
-                is_caed_sess = any(_is_caed_slot(s) for s in sorted_slots)
-                if not is_caed_sess and len(sorted_slots) > 2:
+                if len(sorted_slots) > 2:
                     sub_obj = subjects_map.get(sorted_slots[0].subject_id)
                     sub_title = sub_obj.course_name if sub_obj else sorted_slots[0].subject_id
                     clashes.append({
@@ -393,7 +379,7 @@ class ScheduleValidationEngine:
                         "subject_id": sorted_slots[0].subject_id,
                         "message": (
                             f"Laboratory session '{sub_title}' occupies {len(sorted_slots)} periods; "
-                            "only CAED may occupy 3 consecutive periods (all other labs must occupy 2 periods)."
+                            "every laboratory must occupy exactly 2 consecutive periods."
                         ),
                     })
                 for i in range(len(sorted_slots) - 1):

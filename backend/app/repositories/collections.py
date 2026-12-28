@@ -800,6 +800,23 @@ class TimetableRepository(BaseFirestoreRepository):
                         raise RelationshipValidationError(
                             f"Tuesday Period {occ_p} is reserved institution-wide for NSS – National Service Scheme and cannot be occupied by '{p_sub}'."
                         )
+            if p_day == "SATURDAY":
+                p_is_mmm_only = (
+                    p_stype_u == "INSTITUTIONAL"
+                    or p_sid_l in ("inst_mmm", "mmm")
+                    or p_scode_u == "MMM"
+                    or "MENTOR MENTEE" in p_sname_u
+                )
+                for step in range(p_dur):
+                    occ_p = p_period + step
+                    if occ_p == 4 and not p_is_mmm_only:
+                        raise RelationshipValidationError(
+                            f"Saturday Period 4 is reserved institution-wide for MMM – Mentor Mentee Meeting and cannot be occupied by '{p_sub}'."
+                        )
+                    if occ_p >= 5:
+                        raise RelationshipValidationError(
+                            f"Saturday Period {occ_p} must remain empty and cannot be occupied by '{p_sub}'."
+                        )
             p_facs = [
                 str(fid).strip()
                 for fid in [p.get("faculty_id"), *(p.get("co_faculty_ids") or [])]
@@ -815,19 +832,9 @@ class TimetableRepository(BaseFirestoreRepository):
             p_lab_id = str(p.get("lab_id") or "").strip()
             p_is_lab_flag = bool(p.get("is_lab") or p.get("is_practical") or p_lab_id)
             if p_is_lab_flag and p_dur >= 3:
-                p_code_u = str(p.get("subject_code") or p.get("subject_id") or "").strip().upper()
-                p_name_u = str(p.get("subject_name") or p.get("subject_title") or "").strip().upper()
-                is_caed_draft = (
-                    p_code_u.startswith("25MECC13")
-                    or "MECC13" in p_code_u
-                    or "CAED" in p_code_u
-                    or "COMPUTER AIDED ENGINEERING DRAWING" in p_name_u
-                    or "CAED" in p_name_u
+                raise RelationshipValidationError(
+                    f"Laboratory '{p_sub}' has duration {p_dur} periods. Every laboratory must occupy exactly 2 consecutive periods."
                 )
-                if not is_caed_draft:
-                    raise RelationshipValidationError(
-                        f"Laboratory '{p_sub}' has duration {p_dur} periods. Only CAED may occupy 3 consecutive periods; all other labs must occupy 2 consecutive periods."
-                    )
             for step in range(p_dur):
                 occ_p = p_period + step
                 for fid in p_facs:
@@ -1247,12 +1254,13 @@ class WorkloadRecordRepository(BaseFirestoreRepository):
     async def create(self, doc_id: str, data: Dict[str, Any]) -> Dict[str, Any]:
         faculty_id = data["faculty_id"]
         academic_year = data["academic_year"]
+        semester = data.get("semester")
 
         if not await self.faculty_repo.exists(faculty_id):
             raise RelationshipValidationError(f"Referenced faculty_id '{faculty_id}' does not exist.")
 
         # Overwrite any client-supplied totals with authoritative server calculations
-        derived_metrics = await self.calculate_faculty_workload(faculty_id, academic_year)
+        derived_metrics = await self.calculate_faculty_workload(faculty_id, academic_year, semester=semester)
         payload = {**data, **derived_metrics}
 
         return await super().create(doc_id, payload)
@@ -1261,12 +1269,13 @@ class WorkloadRecordRepository(BaseFirestoreRepository):
         existing = await self.get_or_raise(doc_id)
         faculty_id = updates.get("faculty_id", existing["faculty_id"])
         academic_year = updates.get("academic_year", existing["academic_year"])
+        semester = updates.get("semester", existing.get("semester"))
 
         if not await self.faculty_repo.exists(faculty_id):
             raise RelationshipValidationError(f"Referenced faculty_id '{faculty_id}' does not exist.")
 
         # Recalculate authoritative metrics
-        derived_metrics = await self.calculate_faculty_workload(faculty_id, academic_year)
+        derived_metrics = await self.calculate_faculty_workload(faculty_id, academic_year, semester=semester)
         payload = {**updates, **derived_metrics}
 
         return await super().update(doc_id, payload)

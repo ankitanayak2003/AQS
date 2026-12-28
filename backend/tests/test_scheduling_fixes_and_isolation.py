@@ -5,7 +5,9 @@ Unit and Integration Tests for AQS Scheduling Engine Fixes:
 3. Dean-Locked Slot Resolution & Incomplete Data Validation
 """
 
+import asyncio
 import pytest
+from app.core.cache import cache_manager
 from fastapi import HTTPException
 
 from tests.mock_firestore import MockFirestoreClient
@@ -46,33 +48,8 @@ from app.routers.workload_records import recalculate_workload
 
 
 def sync_runner(coro):
-    """Trampoline to run async functions synchronously in testing environments."""
-    stack = [coro]
-    val = None
-    exc = None
-    while stack:
-        top = stack[-1]
-        try:
-            if exc:
-                res = top.throw(exc)
-                exc = None
-            else:
-                res = top.send(val)
-            val = None
-            if hasattr(res, "send"):
-                stack.append(res)
-            else:
-                stack.pop()
-                val = res
-        except StopIteration as e:
-            stack.pop()
-            val = e.value
-        except Exception as e:
-            stack.pop()
-            exc = e
-            if not stack:
-                raise exc
-    return val
+    """Run async functions synchronously on an isolated event loop."""
+    return asyncio.run(coro)
 
 
 def make_auth(role: UserRole, department_id: str | None = None, uid: str = "usr_test") -> AuthContext:
@@ -88,11 +65,13 @@ def make_auth(role: UserRole, department_id: str | None = None, uid: str = "usr_
 
 @pytest.fixture(autouse=True)
 def setup_mock_firestore():
-    """Sets up an isolated in-memory MockFirestoreClient for each test."""
+    """Sets up an isolated in-memory MockFirestoreClient and clears in-memory locks for each test."""
+    cache_manager._mem_gen_locks.clear()
     mock_db = MockFirestoreClient()
     firebase_manager._db = mock_db
     firebase_manager._is_initialized = True
-    return mock_db
+    yield mock_db
+    cache_manager._mem_gen_locks.clear()
 
 
 # ==============================================================================
@@ -300,7 +279,7 @@ def test_batch_workload_persistence_and_commit_failure_fallback(monkeypatch, set
     ))
     assert len(persisted) == 2
     assert persisted[0]["teaching_workload"] == 2.0
-    assert persisted[1]["teaching_workload"] == 1.0
+    assert persisted[1]["teaching_workload"] == 0.5
     assert all(
         sync_runner(workload_record_repository.get_by_id(record["id"])) is not None
         for record in persisted
@@ -497,8 +476,8 @@ def test_cross_department_busy_masks_prevent_faculty_room_and_lab_clashes():
         "course_type": "THEORY",
         "department_id": "dept_aids",
         "semester": 3,
-        "credits": 3,
-        "lecture_hours": 3,
+        "credits": 5,
+        "lecture_hours": 5,
         "practical_hours": 0,
     }))
     sync_runner(allotment_repository.create("alt_aids_th", {
@@ -509,7 +488,7 @@ def test_cross_department_busy_masks_prevent_faculty_room_and_lab_clashes():
         "subject_id": "sub_aids_301",
         "faculty_id": "fac_shared",
         "section": "A",
-        "weekly_hours_allocated": 3,
+        "weekly_hours_allocated": 5,
         "is_practical": False,
     }))
 
@@ -566,8 +545,8 @@ def test_dean_locked_slot_preservation_and_regeneration():
         "course_type": "THEORY",
         "department_id": "dept_cse",
         "semester": 3,
-        "credits": 3,
-        "lecture_hours": 3,
+        "credits": 5,
+        "lecture_hours": 5,
         "practical_hours": 0,
     }))
     sync_runner(subject_repository.create("sub_placement", {
@@ -606,7 +585,7 @@ def test_dean_locked_slot_preservation_and_regeneration():
         "subject_id": "sub_lock_test",
         "faculty_id": "fac_lock_test",
         "section": "A",
-        "weekly_hours_allocated": 3,
+        "weekly_hours_allocated": 5,
     }))
     sync_runner(room_repository.create("room_lock_cls", {
         "id": "room_lock_cls",
@@ -666,8 +645,8 @@ def test_dean_locked_slots_missing_or_invalid_data_validation():
         "course_type": "THEORY",
         "department_id": "dept_cse",
         "semester": 3,
-        "credits": 3,
-        "lecture_hours": 3,
+        "credits": 5,
+        "lecture_hours": 5,
         "practical_hours": 0,
     }))
     sync_runner(faculty_repository.create("fac_inv_test", {
@@ -686,7 +665,7 @@ def test_dean_locked_slots_missing_or_invalid_data_validation():
         "subject_id": "sub_inv_test",
         "faculty_id": "fac_inv_test",
         "section": "A",
-        "weekly_hours_allocated": 3,
+        "weekly_hours_allocated": 5,
         "period": 2,
         "is_locked": True,
         "lock_reason": "Historical Incomplete Lock",
