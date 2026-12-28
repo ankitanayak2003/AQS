@@ -1181,6 +1181,14 @@ async def generate_timetable(
             or s.get("faculty_id").strip() in ("", "fac_unassigned", "Unassigned")
         )
         and _norm_label(s.get("faculty_name")) not in ("", "unassigned", "faculty member", "assigned faculty", "institutional staff", "dr. sudarshan rao k (dean)")
+        and not (
+            _norm_label(s.get("faculty_name")) in ("class mentor", "nss coordinator")
+            and (
+                str(s.get("subject_id") or "").strip().lower() in ("inst_mmm", "mmm", "inst_nss", "nss")
+                or str(s.get("subject_code") or "").strip().upper() in ("MMM", "NSS")
+                or str(s.get("session_type") or "").strip().upper() in ("INSTITUTIONAL", "NSS")
+            )
+        )
         for s in all_institution_slots
     )
     if needs_inst_faculty_lookup:
@@ -1219,7 +1227,9 @@ async def generate_timetable(
     unresolved_legacy_resources: List[Dict[str, Any]] = []
     _ignored_fac_names = {"", "unassigned", "faculty member", "assigned faculty", "institutional staff"}
     _non_teaching_dean_names = {"dr. sudarshan rao k (dean)"}
+    _inst_fac_role_labels = {"class mentor", "nss coordinator"}
     _ignored_room_names = {"", "lh-201", "lecture hall ab04", "room_default", "provisional"}
+    _inst_room_placeholder_names = {"chemistry classroom", "physics classroom", "first year classroom"}
 
     for s in all_institution_slots:
         s_tt_id = s.get("timetable_id")
@@ -1251,10 +1261,22 @@ async def generate_timetable(
             str(cf).strip() for cf in (s.get("co_faculty_ids") or [])
             if cf and str(cf).strip() not in ("", "fac_unassigned", "Unassigned")
         ]
+        s_sub_id_l = str(s.get("subject_id") or "").strip().lower()
+        s_scode_u = str(s.get("subject_code") or "").strip().upper()
+        s_stype_u = str(s.get("session_type") or "").strip().upper()
+        is_inst_mmm_or_nss_slot = (
+            s_sub_id_l in ("inst_mmm", "mmm", "inst_nss", "nss")
+            or s_scode_u in ("MMM", "NSS")
+            or s_stype_u in ("INSTITUTIONAL", "NSS")
+        )
         if not s_fac and s.get("faculty_name"):
             norm_fname = _norm_label(s.get("faculty_name"))
             if norm_fname in _non_teaching_dean_names:
                 # Confirmed non-teaching Dean display name: leave s_fac=None without resolving to Mechanical faculty or failing HTTP 422.
+                s_fac = None
+            elif is_inst_mmm_or_nss_slot and norm_fname in _inst_fac_role_labels:
+                # Institutional MMM/NSS reservation label (e.g. 'Class Mentor', 'NSS Coordinator'):
+                # not an ordinary teaching faculty assignment.
                 s_fac = None
             elif norm_fname not in _ignored_fac_names:
                 fac_matches = fac_ids_by_norm_name.get(norm_fname, set())
@@ -1277,7 +1299,13 @@ async def generate_timetable(
         s_lab = raw_s_lab or None
         if not s_room and not s_lab and s.get("room_name"):
             norm_rname = _norm_label(s.get("room_name"))
-            if norm_rname not in _ignored_room_names:
+            if is_inst_mmm_or_nss_slot and norm_rname in _inst_room_placeholder_names:
+                parent_fixed_clr = str((parent_tt or {}).get("fixed_classroom_id") or "").strip()
+                if parent_fixed_clr and parent_fixed_clr != "room_default":
+                    s_room = parent_fixed_clr
+                else:
+                    s_room = None
+            elif norm_rname not in _ignored_room_names:
                 lab_matches = lab_ids_by_norm_name.get(norm_rname, set())
                 room_matches = room_ids_by_norm_name.get(norm_rname, set())
                 if bool(s.get("is_lab") or s.get("is_practical")):
