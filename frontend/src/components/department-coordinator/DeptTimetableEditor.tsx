@@ -515,7 +515,7 @@ export const DeptTimetableEditor: React.FC = () => {
     const allowCrossDept = isCrossDeptEditableSubject(matchedSub as any);
     const eligibleFacPool = allowCrossDept
       ? (crossDepartmentFaculty.length > 0 ? crossDepartmentFaculty : departmentFaculty)
-      : departmentFaculty.filter((f) => !activeDepartmentId || f.departmentId === activeDepartmentId || !f.departmentId);
+      : departmentFaculty.filter((f) => !activeDepartmentId || f.department === activeDepartmentId || !f.department);
 
     if (
       nextFacultyName !== 'Unassigned' &&
@@ -570,14 +570,20 @@ export const DeptTimetableEditor: React.FC = () => {
       }
     }
 
-    const isLabPlacement = Boolean(
-      (editingPlacement as any).is_lab ||
-        (editingPlacement as any).is_practical ||
-        (editingPlacement as any).labId ||
-        dur >= 2 ||
-        (matchedSub?.type || '').toLowerCase().includes('lab') ||
-        (matchedSub?.type || '').toLowerCase().includes('practical')
-    );
+    const isNssPlacement =
+      String((editingPlacement as any).session_type || '').toUpperCase() === 'NSS' ||
+      String(editingPlacement.subjectId || '').toLowerCase() === 'inst_nss' ||
+      String(editingPlacement.subjectCode || '').toUpperCase() === 'NSS';
+    const isLabPlacement =
+      !isNssPlacement &&
+      Boolean(
+        (editingPlacement as any).is_lab ||
+          (editingPlacement as any).is_practical ||
+          (editingPlacement as any).labId ||
+          dur >= 2 ||
+          (matchedSub?.type || '').toLowerCase().includes('lab') ||
+          (matchedSub?.type || '').toLowerCase().includes('practical')
+      );
     const trimmedRoom = editRoom.trim();
     const matchedLab = isLabPlacement
       ? labs.find((l) => l.name === trimmedRoom || l.id === trimmedRoom || (l as any).lab_code === trimmedRoom)
@@ -1081,22 +1087,12 @@ export const DeptTimetableEditor: React.FC = () => {
     return placements.filter((p) => p.day === day && p.startPeriod === period);
   };
 
-  // Presentation-only polish: when a 2-period lab occupies Periods 5-6 and Period 7 is empty,
-  // visually merge it across Periods 5-7 without altering its actual 2-period duration.
-  const isP5LabMergedToP7 = (day: (typeof DAYS)[number]) => {
+  const isP5LabSacrificingLeisure = (day: (typeof DAYS)[number]) => {
     const p5 = getPlacementsStartingAt(day, 5);
-    return (
-      p5.length > 0 &&
-      p5.every((p) => (p.duration || 1) === 2) &&
-      getPlacementsStartingAt(day, 6).length === 0 &&
-      getPlacementsStartingAt(day, 7).length === 0
-    );
+    return p5.length > 0 && p5.some((p) => (p.duration || 1) >= 2);
   };
 
   const isCoveredByEarlierPlacement = (day: (typeof DAYS)[number], period: number) => {
-    if (period === 7 && isP5LabMergedToP7(day)) {
-      return true;
-    }
     return placements.some(
       (p) => p.day === day && p.startPeriod < period && period < p.startPeriod + p.duration
     );
@@ -1544,8 +1540,10 @@ export const DeptTimetableEditor: React.FC = () => {
                     {/* Period 5 */}
                     {renderCell(day, 5)}
 
-                    {/* Leisure Break Column */}
-                    <td className="p-0 border border-black bg-[#EFCDDE] text-center" />
+                    {/* Leisure Break Column (sacrificed only when a continuous multi-period lab occupies P5–P6+) */}
+                    {!isP5LabSacrificingLeisure(day) && (
+                      <td className="p-0 border border-black bg-[#EFCDDE] text-center" />
+                    )}
 
                     {/* Period 6 */}
                     {renderCell(day, 6)}
@@ -1581,18 +1579,24 @@ export const DeptTimetableEditor: React.FC = () => {
               s.id === editSubjectId ||
               (s.courseCode && s.courseCode.trim().toUpperCase() === editSubjectId.trim().toUpperCase())
           );
-        const isLabPlacement = Boolean(
-          (editingPlacement as any).is_lab ||
-            (editingPlacement as any).is_practical ||
-            (editingPlacement as any).labId ||
-            (editingPlacement.duration || 1) >= 2 ||
-            (selectedEditSub?.type || '').toLowerCase().includes('lab') ||
-            (selectedEditSub?.type || '').toLowerCase().includes('practical')
-        );
+        const isNssPlacement =
+          String((editingPlacement as any).session_type || '').toUpperCase() === 'NSS' ||
+          String(editingPlacement.subjectId || '').toLowerCase() === 'inst_nss' ||
+          String(editingPlacement.subjectCode || '').toUpperCase() === 'NSS';
+        const isLabPlacement =
+          !isNssPlacement &&
+          Boolean(
+            (editingPlacement as any).is_lab ||
+              (editingPlacement as any).is_practical ||
+              (editingPlacement as any).labId ||
+              (editingPlacement.duration || 1) >= 2 ||
+              (selectedEditSub?.type || '').toLowerCase().includes('lab') ||
+              (selectedEditSub?.type || '').toLowerCase().includes('practical')
+          );
         const allowCrossDept = isCrossDeptEditableSubject(selectedEditSub as any);
         const eligibleFac = allowCrossDept
           ? (crossDepartmentFaculty.length > 0 ? crossDepartmentFaculty : departmentFaculty)
-          : departmentFaculty.filter((f) => !activeDepartmentId || f.departmentId === activeDepartmentId || !f.departmentId);
+          : departmentFaculty.filter((f) => !activeDepartmentId || f.department === activeDepartmentId || !f.department);
         const eligibleFacNames = Array.from(
           new Set(eligibleFac.map((f) => f.name?.trim()).filter((n): n is string => Boolean(n)))
         );
@@ -1779,7 +1783,19 @@ export const DeptTimetableEditor: React.FC = () => {
                 >
                   <option value={1}>1 Period (Lecture/Tutorial)</option>
                   <option value={2}>2 Periods (Laboratory/Workshop)</option>
-                  <option value={3}>3 Periods (Block Session)</option>
+                  {(() => {
+                    const codeU = String(pendingDrop?.subjectCode || '').trim().toUpperCase();
+                    const titleU = String(pendingDrop?.subjectTitle || '').trim().toUpperCase();
+                    const isCaed =
+                      codeU.startsWith('25MECC13') ||
+                      codeU.includes('MECC13') ||
+                      /\bCAED\b/.test(codeU) ||
+                      titleU.includes('COMPUTER AIDED ENGINEERING DRAWING') ||
+                      /\bCAED\b/.test(titleU);
+                    return isCaed ? (
+                      <option value={3}>3 Periods (CAED Lab)</option>
+                    ) : null;
+                  })()}
                 </select>
               </div>
 
@@ -1858,7 +1874,10 @@ export const DeptTimetableEditor: React.FC = () => {
         cellPlacements.length > 1 &&
         (batches.includes('WHOLE_SECTION') || new Set(batches).size !== batches.length);
       const baseColSpan = Math.max(...cellPlacements.map((p) => p.duration || 1));
-      const colSpan = period === 5 && isP5LabMergedToP7(day) ? 3 : baseColSpan;
+      const colSpan =
+        period === 5 && isP5LabSacrificingLeisure(day)
+          ? baseColSpan + 1
+          : baseColSpan;
 
       return (
         <td
