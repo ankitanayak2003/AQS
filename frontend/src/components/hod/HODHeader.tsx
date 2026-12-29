@@ -18,6 +18,8 @@ export const HODHeader: React.FC<HODHeaderProps> = ({
       case 'overview':
       case 'published':
         return 'Department Timetable';
+      case 'faculty-allocation':
+        return 'Faculty Allocation';
       case 'workload-preferences':
       case 'workload':
       case 'preferences':

@@ -26,7 +26,7 @@ from app.repositories import (
     user_repository,
 )
 from app.core.dependencies import (
-    require_coordinator_or_admin,
+    require_hod_or_above,
     require_faculty_or_above,
     check_department_access,
     AuthContext,
@@ -45,7 +45,7 @@ router = APIRouter(prefix="/api/v1/faculty", tags=["Faculty"])
 @router.post("/", response_model=FacultyProfile, status_code=status.HTTP_201_CREATED)
 async def create_faculty(
     payload: FacultyCreate,
-    auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
+    auth_ctx: AuthContext = Depends(require_hod_or_above),
 ):
     """Registers a faculty member. Scoped strictly by department ownership."""
     check_department_access(auth_ctx, payload.department_id)
@@ -220,7 +220,7 @@ async def _assert_no_faculty_email_collision(
 async def update_faculty(
     faculty_id: str,
     payload: FacultyUpdate,
-    auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
+    auth_ctx: AuthContext = Depends(require_hod_or_above),
 ):
     """Updates faculty details. Verifies department ownership and email uniqueness."""
     existing = await faculty_repository.get_or_raise(faculty_id)
@@ -274,7 +274,7 @@ async def update_faculty(
 async def provision_faculty_login(
     faculty_id: str,
     payload: FacultyLoginProvisionRequest = FacultyLoginProvisionRequest(),
-    auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
+    auth_ctx: AuthContext = Depends(require_hod_or_above),
 ):
     """
     Provisions or toggles Firebase Authentication and Firestore user identity for a faculty member.
@@ -416,7 +416,7 @@ async def provision_faculty_login(
 @router.delete("/{faculty_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_faculty(
     faculty_id: str,
-    auth_ctx: AuthContext = Depends(require_coordinator_or_admin),
+    auth_ctx: AuthContext = Depends(require_hod_or_above),
 ):
     """Deletes a faculty profile, verifying no active allotments or timetable slots exist."""
     existing = await faculty_repository.get_or_raise(faculty_id)

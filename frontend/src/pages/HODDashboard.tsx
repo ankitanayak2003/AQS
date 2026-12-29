@@ -4,10 +4,12 @@ import { HODHeader } from '../components/hod/HODHeader';
 import { HODDepartmentTimetableView } from '../components/hod/HODDepartmentTimetableView';
 import { HODWorkloadPreferencesView } from '../components/hod/HODWorkloadPreferencesView';
 import { HODTimetableProgressView } from '../components/hod/HODTimetableProgressView';
+import { FacultyAllocationView } from '../components/department-coordinator/FacultyAllocationView';
 import { RetractableNavBar, NavItem } from '../components/common/RetractableNavBar';
 
 const HOD_NAV_ITEMS: NavItem[] = [
   { id: 'department-timetable', label: 'Department Timetable' },
+  { id: 'faculty-allocation', label: 'Faculty Allocation' },
   { id: 'workload-preferences', label: 'Workload & Preferences' },
   { id: 'timetable-progress', label: 'Timetable Progress' },
 ];
@@ -42,6 +44,8 @@ export const HODDashboard: React.FC<HODDashboardProps> = ({ onLogout }) => {
           activeTab === 'timetable' ||
           activeTab === 'overview' ||
           activeTab === 'published') && <HODDepartmentTimetableView />}
+
+        {activeTab === 'faculty-allocation' && <FacultyAllocationView />}
 
         {(activeTab === 'workload-preferences' ||
           activeTab === 'workload' ||

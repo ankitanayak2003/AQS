@@ -14,8 +14,6 @@ export const DeptCoordinatorHeader: React.FC<DeptCoordinatorHeaderProps> = ({
 }) => {
   const getTabTitle = (tab: DeptCoordinatorTab) => {
     switch (tab) {
-      case 'faculty-allocation':
-        return 'Faculty Allocation';
       case 'workload-preferences':
         return 'Faculty Workload & Preferences';
       case 'subject-allocation':

@@ -1981,7 +1981,11 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
   // Department Redesign Faculty Actions
   const addDepartmentFaculty = (fac: Omit<DepartmentFaculty, 'id'>) => {
     const cleanName = fac.name.toLowerCase().replace(/[^a-z0-9]/g, '_').replace(/^_+|_+$/g, '');
-    const newId = `fac_dept_aids_${cleanName || Date.now()}`;
+    const targetDeptId =
+      activeDepartmentId ||
+      (fac.department ? `dept_${fac.department.toLowerCase().replace(/[^a-z0-9]/g, '_')}` : 'dept_aids');
+    const deptSlug = targetDeptId.replace(/^dept_/, '');
+    const newId = `fac_dept_${deptSlug}_${cleanName || Date.now()}`;
     const newFaculty: DepartmentFaculty = {
       ...fac,
       id: newId,
@@ -1993,7 +1997,7 @@ export const WorkflowProvider: React.FC<{ children: React.ReactNode }> = ({ chil
         id: newId,
         name: fac.name,
         email: fac.email || `${cleanName || 'faculty'}@sode-edu.in`,
-        department_id: fac.department ? `dept_${fac.department.toLowerCase().replace(/[^a-z0-9]/g, '_')}` : 'dept_aids',
+        department_id: targetDeptId,
         designation: fac.designation,
         max_weekly_hours: fac.maxHours || 16,
         min_weekly_hours: fac.minHours || 12,
