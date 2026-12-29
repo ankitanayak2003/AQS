@@ -435,24 +435,24 @@ export const aqsApi = {
     apiRequest<any>('/faculty/', {
       method: 'POST',
       body: JSON.stringify(payload),
-      role: 'coordinator',
+      role: 'hod',
     }),
   updateFaculty: (id: string, payload: any) =>
     apiRequest<any>(`/faculty/${id}`, {
       method: 'PUT',
       body: JSON.stringify(payload),
-      role: 'coordinator',
+      role: 'hod',
     }),
   deleteFaculty: (id: string) =>
     apiRequest<any>(`/faculty/${id}`, {
       method: 'DELETE',
-      role: 'admin',
+      role: 'hod',
     }),
   provisionFacultyLogin: (facultyId: string, enableLogin: boolean = true, password?: string) =>
     apiRequest<any>(`/faculty/${facultyId}/provision-login`, {
       method: 'POST',
       body: JSON.stringify({ enable_login: enableLogin, password: password || '123456' }),
-      role: 'coordinator',
+      role: 'hod',
     }),
 
   // Subjects

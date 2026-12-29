@@ -54,8 +54,8 @@ def test_b2_f1_faculty_email_collision_and_account_takeover_prevented(monkeypatc
         "role": "ADMIN", "department_id": None, "is_active": True,
     })
 
-    coord_cse = AuthContext(uid="dc_cse", email="dc@sode-edu.in", role=UserRole.DEPARTMENT_COORDINATOR, department_id="dept_cse")
-    app.dependency_overrides[get_current_user_context] = lambda: coord_cse
+    hod_cse = AuthContext(uid="hod_cse", email="hod@sode-edu.in", role=UserRole.HOD, department_id="dept_cse")
+    app.dependency_overrides[get_current_user_context] = lambda: hod_cse
     client = TestClient(app)
 
     try:

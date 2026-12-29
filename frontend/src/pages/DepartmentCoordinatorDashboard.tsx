@@ -1,7 +1,6 @@
 import React, { useState } from 'react';
 import { DeptCoordinatorTab } from '../components/department-coordinator/DeptCoordinatorSidebar';
 import { DeptCoordinatorHeader } from '../components/department-coordinator/DeptCoordinatorHeader';
-import { FacultyAllocationView } from '../components/department-coordinator/FacultyAllocationView';
 import { FacultyWorkloadPreferencesView } from '../components/department-coordinator/FacultyWorkloadPreferencesView';
 import { DeptSubjectAllocationView } from '../components/department-coordinator/DeptSubjectAllocationView';
 import { DeptTimetableEditor } from '../components/department-coordinator/DeptTimetableEditor';
@@ -9,7 +8,6 @@ import { DeptTimetableViewer } from '../components/department-coordinator/DeptTi
 import { RetractableNavBar, NavItem } from '../components/common/RetractableNavBar';
 
 const DEPT_COORD_NAV_ITEMS: NavItem[] = [
-  { id: 'faculty-allocation', label: 'Faculty Allocation' },
   { id: 'workload-preferences', label: 'Workload Preferences' },
   { id: 'subject-allocation', label: 'Subject Allocation' },
   { id: 'timetable-editor', label: 'Timetable Editor' },
@@ -23,8 +21,7 @@ interface DepartmentCoordinatorDashboardProps {
 export const DepartmentCoordinatorDashboard: React.FC<
   DepartmentCoordinatorDashboardProps
 > = ({ onLogout }) => {
-  // Default landing page after Department Coordinator login is strictly Faculty Allocation
-  const [activeTab, setActiveTab] = useState<DeptCoordinatorTab>('faculty-allocation');
+  const [activeTab, setActiveTab] = useState<DeptCoordinatorTab>('workload-preferences');
   const [isMobileNavOpen, setIsMobileNavOpen] = useState(false);
 
   return (
@@ -45,8 +42,6 @@ export const DepartmentCoordinatorDashboard: React.FC<
       />
 
       <main className="flex-1 p-3.5 sm:p-5 lg:p-5 max-w-7xl w-full mx-auto space-y-4">
-        {activeTab === 'faculty-allocation' && <FacultyAllocationView />}
-
         {activeTab === 'workload-preferences' && <FacultyWorkloadPreferencesView />}
 
         {activeTab === 'subject-allocation' && <DeptSubjectAllocationView />}

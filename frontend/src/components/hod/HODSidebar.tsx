@@ -3,6 +3,7 @@ import {
   Calendar,
   Scale,
   CheckCircle2,
+  Users,
   LogOut,
   X,
   ChevronLeft,
@@ -13,6 +14,7 @@ import smvitmLogo from '../../assets/smvitm_logo.webp';
 
 export type HODTab =
   | 'department-timetable'
+  | 'faculty-allocation'
   | 'workload-preferences'
   | 'timetable-progress'
   // Legacy compatibility types
@@ -53,6 +55,12 @@ export const HODSidebar: React.FC<HODSidebarProps> = ({
       label: 'Department Timetable',
       icon: Calendar,
       matchTabs: ['department-timetable', 'timetable', 'published', 'overview'],
+    },
+    {
+      id: 'faculty-allocation' as HODTab,
+      label: 'Faculty Allocation',
+      icon: Users,
+      matchTabs: ['faculty-allocation'],
     },
     {
       id: 'workload-preferences' as HODTab,

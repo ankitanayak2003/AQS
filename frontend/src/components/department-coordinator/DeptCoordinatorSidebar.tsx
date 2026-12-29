@@ -1,6 +1,5 @@
 import React from 'react';
 import {
-  Users,
   Sliders,
   Layers,
   Calendar,
@@ -14,7 +13,6 @@ import {
 import smvitmLogo from '../../assets/smvitm_logo.webp';
 
 export type DeptCoordinatorTab =
-  | 'faculty-allocation'
   | 'workload-preferences'
   | 'subject-allocation'
   | 'timetable-editor'
@@ -53,11 +51,6 @@ export const DeptCoordinatorSidebar: React.FC<DeptCoordinatorSidebarProps> = ({
   onToggleCollapse,
 }) => {
   const navItems = [
-    {
-      id: 'faculty-allocation' as DeptCoordinatorTab,
-      label: 'Faculty Allocation',
-      icon: Users,
-    },
     {
       id: 'workload-preferences' as DeptCoordinatorTab,
       label: 'Faculty Workload & Preferences',
